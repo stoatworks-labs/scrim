@@ -58,7 +58,7 @@ jobs:
 
       - name: Names
         # The parameter names a host reads, within FFGL's 16 bytes, unique;
-        # index 0 (which Arena hides on a mixer) Linear Light; Opacity named
+        # index 0 (which Arena hides on a mixer) is Opacity, named
         # so Arena binds the layer fader. No GL context.
         run: ./build/smtest --names
 
