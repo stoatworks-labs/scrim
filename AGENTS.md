@@ -6,7 +6,8 @@ clamp, index 0, the two lights' defaults, or any tolerance in `tools/smtest/main
 genlock's AGENTS.md (mixer section) before touching `ProcessOpenGL`'s inputs. The design is
 `~/Projects/resolume/specs/SPEC-scrim.md`; its "As built" section says where the code departs
 from it, and is restated at the end of this file. Built 2026-11-17, local only; public at
-`stoatworks-labs/scrim` since 2026-11-18.
+`stoatworks-labs/scrim` since 2026-11-18. v0.1.1 (2026-12-05): premultiplied inputs, Opacity
+at index 0, the spill's cost bounded, the host's GL state put back, no disk at construction.
 
 ## The model, as built
 
@@ -18,8 +19,12 @@ Per channel, in linear light (Linear Light on) or on the codes (off):
     out.rgb = encode( clamp( L, 0, 1 ) )          (Linear Light off: clamp( L, 0, 1 ))
     out.a   = 1
 
-- Src and Dest are straight alpha: a texel's light is `decode(rgb) · a`. An input not at the
-  output's size is resampled by a bilinear of that light done by hand from four `texelFetch`es
+- Src and Dest are **premultiplied** (since v0.1.1; Arena hands a mixer premultiplied
+  textures, measured on v0.1.0 below). With Linear Light on a texel's light is
+  `decode(rgb / a) · a` (0 at a = 0), which is what a straight texel's `decode(rgb) · a` was;
+  off, it is `rgb` as it stands. Colour above its own alpha is not a premultiplied texel's and
+  is clamped to it. v0.1.0 read straight, multiplying by alpha twice (`kFaultStraight` keeps
+  that rule). An input not at the output's size is resampled by a bilinear of that light done by hand from four `texelFetch`es
   (never the texture's filter: the colour under a transparent texel would bleed, and Apple's
   GPU filters with 8-bit weights).
 - `c_box` is the holes' share of the whole output pixel, `c_ap` their share of the projector
@@ -36,7 +41,8 @@ Per channel, in linear light (Linear Light on) or on the codes (off):
   (A = 25.6/1.7 mm, the PT-RZ120's pupil), in output pixels radius/W_g·outW, capped at 16 px
   and a point below 1/64 px. Rows of texels at the midpoint of their overlap with the disc,
   each row's chord integrated over its texels exactly, normalised by the total weight. Off the
-  projection's frame there is no light.
+  projection's frame there is no light. A disc wider than 4 px is gathered from a coarse copy
+  of the projection's light instead: see "The spill's cost".
 - The Wash reflects off the threads over the whole pixel (1 − c_box): it is a light on the
   gauze, not the projector's, so the mirror's aperture does not apply. It never reaches the
   set.
@@ -95,7 +101,9 @@ Both rasters, 1280×720 and 320×180 (where they differ, the 1280 figure first).
 
 | check | claim | measured | tolerance (source) |
 | --- | --- | --- | --- |
-| `--names` | names ≤ 16 bytes, unique; SW Scrim / SM01; index 0 Linear Light (boolean, on); Opacity standard, 1; Thread a RED/GREEN/BLUE triplet; About last; every mapping inverts; Open Area 0.535 = mid 52–55%; Thread 0.8822 decodes to 0.35/(1 − 0.535) | 0 over; 0.75265 vs 0.75269 | exact; the inversions float's 1e-6; Thread 1e-4 (the picker's four decimals × decode's slope 1.93) |
+| `--names` | names ≤ 16 bytes, unique; SW Scrim / SM01; index 0 Opacity; Linear Light a boolean, on, not at index 0; Opacity standard, 1; Thread a RED/GREEN/BLUE triplet; About last; every mapping inverts; Open Area 0.535 = mid 52–55%; Thread 0.8822 decodes to 0.35/(1 − 0.535) | 0 over; 0.75265 vs 0.75269 | exact; the inversions float's 1e-6; Thread 1e-4 (the picker's four decimals × decode's slope 1.93) |
+| `--construct` | the first constructor in the process and 50 more each under 1 ms; no log folder after constructing and SetHostInfo; the first InitGL makes it (a quote and a space in its path) and writes SetHostInfo's held line ahead of its own | first 0.008–0.020 ms, slowest of 50 0.006–0.014 ms over runs (v0.1.0: 0.850 ms first) | 1 ms; the folder's absence exact. GPU only: verify skips it on the software renderer |
+| `--glstate` | a host's own GL state (its VAO and array buffer, a program, a texture on each of units 0–2 with unit 2 active, separate draw and read framebuffers, a renderbuffer, pack/unpack alignment and row lengths, a blend equation and function, viewport, clear colour) as it was after InitGL, after a frame and after DeInitGL; 320×180 only, at the defaults, so the coarse pass is not under it | unchanged, all three (v0.1.0: InitGL left the VAO and array buffer at 0; a frame left the program, units 0–2 and the read framebuffer changed) | exact |
 | `--mixer` | 7 guards return FF_FAIL; GL state back; Dest 200×120 of 256², Src 96×70 of 128², resized: 0 sentinel pixels, each quadrant flat; a float ramp through the hand bilinear comes back | 0 sentinels; worst 0 codes; ramp worst 9.3e-8 / 1.1e-7 | 1 code (float weights); ramp 1.79e-6 (ten counted roundings × 3) |
 | `--closed` | flat float inputs, mesh off: L above, 8 settings × 3 channels × every pixel, Linear Light on and off, nothing clipping (highest 0.79 / 0.95) | worst 7.6e-8 (on), 3.6e-8 (off) | on: 3 × (kPowBound + 0.44·2n·2⁻²⁴), largest 2.19e-5; off: 3 × (18 + 2n)·2⁻²⁴, largest 1.22e-5 |
 | `--unlit` | nothing behind lit (Dest black, and transparent over white; Back Light 9, Spill Distance 3), unit gain, Linear Light off: **the output is Src** | 0 of 5,529,600 floats differ | 0 bits: products with exact 1s and 0s, sums with exact 0 |
@@ -110,10 +118,14 @@ Both rasters, 1280×720 and 320×180 (where they differ, the 1280 figure first).
 | `--moire` | the beat's frequency across and down is the strongest DFT bin, at f 1.975 and 2.95 | bins 32, 36, 64, 72 (1280); 8, 9, 16, 18 (320): all exact | the bin |
 | | Pixel Fill 1 over 0.92 shrinks the beat by \|sinc f\|/\|sinc(√Fill f)\| | 0.2316 vs 0.2310; 0.2951 vs 0.2940 | [0.2276, 0.2344]; [0.2824, 0.3062] (aliased harmonics) |
 | | the threads' share of the mirrors averages 1 − φ; the light through the holes averages φ | 0.534996, 0.534986; 0.535000 | 1.2e-4, 3.7e-4; 4e-6 (aliased harmonics to DC, + 64 ULP) |
-| `--alpha` | white under every transparent texel changes nothing, Src and Dest, at the output's size and resized | 0 floats | 0 bits |
+| `--alpha` | inputs handed over premultiplied, as Arena does: white under every transparent texel changes nothing, Src and Dest, at the output's size and resized; the same with white written raw into the transparent texels (no premultiply) | 0 floats | 0 bits |
 | | out.a is 1; white on ~160 opaque Src texels shows | every pixel | exact |
-| | half alpha is half the light, Src and Dest | worst 4.6e-8 | 3 × 1.5 × kLinearBound = 6.1e-5 |
+| | half alpha is half the light, Src and Dest | worst 4.62e-8 (v0.1.0, read straight: 0.165) | 3 × 1.5 × kLinearBound = 6.1e-5 |
+| | white at alpha 0 handed over raw, both inputs | 0 floats | 0 bits |
 | `--state` | two frames; SetTime(0), (1), (499000); a resize mid-run (to 320×180 with Dest 400×240, then 1280×720 with Src 960×540); each against a fresh instance | GPU: 0 floats differ. Software renderer: 0 at sizes it knows; at sizes it has not met (`SMTEST_STATE_WIDEN` 90, 94, 98, 102), up to 307 floats, worst 2.38e-7 | GPU: 0 bits, one context. Software renderer: 5.39e-5, three times two evaluations' bound (below, "The software renderer moves") |
+| `--cost` | at the controls' extreme (2 m gauze, Spill 3), every width from 320 to 16384: a pixel's gather spans at most 11 × 11 texels | 11 × 11 at most (at 1280) | 11 × 11 (the bound, below) |
+| | at 2560 (k 2) and 3840 (k 3) wide, v 4 and 16, the coarse gather is in use and still the spill: `--spill`'s (a) edges, (b) plateau and (c) disc | edges and plateau 0.00 of tolerance; disc 7.31 px vs R 7.228, 10.97 vs 10.842 (worst 1.0113 R) | (a), (b) as `--spill`; (c) [1, row rule × (1 + k/√2/R)] R, with the samples' noise |
+| | the coarse buffer is allocated once over 6 frames and 3 control values, and again after a resize | 1, then 2 | exact |
 | `--mutation` | `cBox * stage` → `cBox + stage` in the shipped text, through the shader hook, fails `--closed`; the shipped text through the hook renders the default path's floats | 2 assertions fail; 0 differ | exact |
 | clips alpha | BattleWeapon_Tank_09 and Ethnik2, each as Src (over grey) and as Dest (under grey), at the defaults: white under every transparent pixel | 0 output bytes change; alpha 255 | 0 |
 | clips defaults | Front Light and Back Light = 1 / the median clip's p99 brightest channel at light 1 | 12.2668 vs 12.2665; 8.0270 vs 8.0279 (`--list`'s four decimals) | 1.78e-3, 1.32e-3 (`--list`'s and the source's four decimals, the histogram bin) |
@@ -167,7 +179,9 @@ milliseconds after it first meets the draw's sizes and formats, and what it lear
 process. Load and other processes only decide when a size it once knew is new to it again
 (another session's software-renderer runs evicting it is the likely reading of the original
 failure; not proven). The plugin keeps no texture, framebuffer or size between frames
-(`source/Scrim.cpp`; `firstWidth` is read only under `kFaultStaleSize`), every fetch is clamped
+(`source/Scrim.cpp`; `firstWidth` is read only under `kFaultStaleSize`; since v0.1.1 it keeps the
+coarse buffer's allocation, but every texel of it is written each frame before it is read, and
+`--state`'s sizes never engage it), every fetch is clamped
 into the used area, and two fresh instances differ by the same few ULP. It is not plugin state.
 The differences line up in columns (x = 27, 141, 159 …), as an x-only term of the weave or the
 bilinear would if two code versions round it differently. `smtest --settle-probe` reproduces the
@@ -212,8 +226,9 @@ and `compareRenders` in `tools/smtest/main.cpp` is the fix.
 
 ## The negative controls and the mutants
 
-`SetFaultForTest` builds the wrong answer into the real plugin. 17 faults, each caught at both
-rasters (assertions failed at 1280×720):
+`SetFaultForTest` builds the wrong answer into the real plugin. 18 faults, each caught at both
+rasters (assertions failed at 1280×720; the counts are v0.1.0's except where v0.1.1 changed a
+check):
 
 | fault | check | the wrong answer | failed |
 | --- | --- | --- | --- |
@@ -227,19 +242,23 @@ rasters (assertions failed at 1280×720):
 | `kFaultBlurOnSet` | spill | the disc at its size on the set, A s/T | 2 |
 | `kFaultBoxAperture` | moire | the reflected light over the whole pixel | 2 |
 | `kFaultSquareCell` | moire | the cell as tall as it is wide | 2 |
-| `kFaultStraight` | alpha | colour not multiplied by alpha | 3 |
+| `kFaultStraight` | alpha | the premultiplied input read as straight, colour times alpha twice (v0.1.0's rule) | 1 |
 | `kFaultHardwareBilinear` | alpha, mixer | a resized input through the texture's filter | 1, 5 |
 | `kFaultAlphaFromInput` | alpha | out.a from Dest | 2 |
-| `kFaultLeaveBound` | mixer | a texture left bound on unit 1 | 1 |
+| `kFaultLeaveBound` | mixer, glstate | Src left bound on unit 1 | 1, 1 |
 | `kFaultPadded` | mixer | an input read over its hardware size | 3 |
 | `kFaultStaleSize` | state | the first frame's width kept across a resize | 2 |
 | `kFaultClock` | state | the weave breathing with the host's clock | 2 |
+| `kFaultFineSpill` (1<<17) | cost | the disc always gathered on the full grid: v0.1.0's unbounded cost | 1 |
 
-`tools/mutate.sh`: **39** one-character mutants (25 of the GLSL, 7 of Model.cpp, 3 of
-Controls.cpp, 4 of Scrim.cpp, one of them a misspelt uniform name), each built arm64 in a
+`tools/mutate.sh`: **42** one-character mutants (27 of the GLSL, 8 of Model.cpp, 3 of
+Controls.cpp, 4 of Scrim.cpp, one of them a misspelt uniform name; v0.1.1 rewrote the `lightOf`
+mutant for premultiplied input and added three caught by `--cost`: the disc's centre scaled
+up onto the coarse grid, the coarse pass's box sum times its area, and the coarse grid only
+for the small discs), each built arm64 in a
 temporary tree with the touched objects and the binary deleted first, the GLSL ones (and the
 uniform name) found in the built binary before running, each under a 300 s perl alarm with a
-timeout counted as caught. All 39 caught, in about a minute. No mutant contains `|` (the
+timeout counted as caught. All 42 caught, in about a minute. No mutant contains `|` (the
 field separator) and none raises a loop bound.
 
 ## Defaults
@@ -269,17 +288,63 @@ restates a default. Checked by hand (identical PNGs): with Draw Mesh off, Mesh a
 are dead; with Spill Distance 0, Audience is dead; with Front Light 0, Spill Distance, Pixel
 Fill and Audience are dead. Those are the dependencies.
 
+## The spill's cost
+
+`Model.h`'s `kCoarseRadiusPx` cites this. In v0.1.0 the spill's disc was always gathered on the
+projection's own pixels, (2⌈R⌉ + 3)² taps a pixel, R in output pixels. R grows with the output's
+width (a 2 m gauze at Spill 3 is 3.6 px at 1280, 5.4 at 1920, 10.8 at 3840; the 16 px cap only
+past 5600 wide), so the work grew with the square of the width: 625 taps a pixel at 3840 at the
+controls' extreme, 2.35 ms on the GPU at 1080p and about 27 s a frame on Apple's software
+renderer, the kind of frame that has stalled Arena's REST on llvmpipe.
+
+**As built (v0.1.1).** `Plan` sets k = ⌈R / kCoarseRadiusPx⌉ when R > **kCoarseRadiusPx = 4**
+output pixels (k = 1, the full grid, otherwise, or under `kFaultFineSpill`), and the disc's
+radius on that grid R/k ≤ 4. ProcessOpenGL then draws a pass first (`Pass` 1) into
+`coarseTexture`, RGBA32F, ⌈W/k⌉ × ⌈H/k⌉: each texel the box mean of k × k output pixels of the
+projection's light (those off the frame dark), so a disc gathered from it carries the same
+light. The screen pass (`Pass` 0) scales the disc's centre and radius by 1/k and gathers from
+`CoarseLight` on unit 2. With R/k ≤ 4 the gather spans at most (2(4 + 1) + 1)² = **121 taps (11 ×
+11)** a pixel, at any output size.
+
+- The buffer is allocated in `EnsureCoarse` only when its size changes (a resize, or a disc
+  crossing to another k); `--cost` checks one allocation over 6 frames and 3 control values,
+  and a second after a resize. Every texel is rewritten each frame before the screen pass
+  reads it. The largest it gets is a quarter of the output's pixels at 16 bytes (k 2); at
+  3840 × 2160 (k 3) it is 1280 × 720, **14.7 MB**. A size whose framebuffer will not complete is
+  logged once and not asked again, and that frame falls back to the full grid (the right
+  picture at v0.1.0's cost).
+- Every disc the 1280×720 and 320×180 checks meet (**3.6 px at most at 720p**) stays on the full
+  grid, so `--spill`, `--closed` and the rest measure exactly the v0.1.0 path. `--cost` measures
+  the coarse path at 2560 (k 2, R 7.228) and 3840 (k 3, R 10.842): the edges and plateau to
+  0.00 of `--spill`'s tolerance, and the disc from the edge's slope at most 1.0113 R, against
+  a bound widened by the box mean, the row rule × (1 + k/√2/R).
+- What the coarse grid costs in picture: the box mean blurs the projection by up to k pixels
+  before the disc does, inside a disc of radius over 4k − 4 pixels. Under the bound above; not
+  looked at by eye.
+- At 1080p at the extreme: GPU 2.35 → 0.69 ms; software renderer about 27 → 4.2 s a frame.
+
 ## Render cost
 
 `smtest --bench`, this Mac (Apple M4 Max, GL "4.1 Metal - 90.5"), Dest and Src at the output
 size, each frame timed alone after a 60-frame warm-up; medians of 60 frames, ms/frame. `gpu`
-is GL_TIME_ELAPSED around the frame, `wall` is Render to glFinish. From verify's run
-(2026-11-17, load average 21.8):
+is GL_TIME_ELAPSED around the frame, `wall` is Render to glFinish. From verify's run on
+v0.1.1 (2026-12-05, load average 6.8):
+
+| resolution | defaults gpu | defaults wall | biggest disc gpu | biggest disc wall |
+| --- | --- | --- | --- | --- |
+| 1280×720 | 0.308 | 0.523 | 0.697 | 0.900 |
+| 1920×1080 | 0.255 | 0.454 | 0.690 | 0.888 |
+
+At 1080p the biggest disc (5.4 px, k 2) goes through the coarse pass; at 720p (3.6 px) it is
+still on the full grid. v0.1.0, from verify's run (2026-11-17, load average 21.8), the full grid
+everywhere:
 
 | resolution | defaults gpu | defaults wall | biggest disc gpu | biggest disc wall |
 | --- | --- | --- | --- | --- |
 | 1280×720 | 0.496 | 0.703 | 0.564 | 0.783 |
 | 1920×1080 | 0.197 | 0.384 | 2.308 | 2.507 |
+
+The v0.1.0 notes below are on that run.
 
 The light frames are noisy on a shared GPU: over eight more runs, 720p at the defaults read
 0.071–0.089 ms on the GPU's clock in six and 0.50 in two (each the first figure of its run),
@@ -287,7 +352,8 @@ and 1080p at the defaults 0.196–0.362. A half-second warm-up did not remove th
 not the idle clock; other sessions' GL harnesses were running at the time, which is the likely
 cause (not proven). The biggest disc (a 2 m gauze, Spill 3, Audience 16: a 5.4 px radius at 1920
 wide, well under the 16 px cap) is steady at 0.55 ms (720p) and 2.29–2.54 ms (1080p). The defaults' disc is under a
-pixel. Never measured inside Resolume; 4K not run.
+pixel. Never measured inside Resolume; 4K not timed (`--cost` renders it and bounds its taps,
+untimed).
 
 ## Traps hit building this
 
@@ -320,6 +386,14 @@ pixel. Never measured inside Resolume; 4K not run.
   the last of a run of opaque full-screen draws into one framebuffer (not proven). Each
   frame is now timed alone, and the bench fails if a frame did not render or the output is
   blank.
+- **A mixer's inputs are premultiplied, so the harness premultiplies on upload**
+  (`MixRig::premultiplied`): its pictures and every prediction stay straight. `--pipe` does it
+  in float: an 8-bit premultiply rounds the clips' dark pixels and moves `clips.py defaults`'
+  medians (Cyberspace_09's p99 at light 1 read 0.081393 against 0.081523, so at the default it
+  reached 0.9993 of the range, not 1, and the script failed).
+- **Point an unused sampler at a bound unit.** `CoarseLight` is set to unit 0 until the coarse
+  pass binds unit 2: Apple's GL logs "unloadable" for a sampler on an empty unit, even one the
+  shader never reads.
 - **A boolean that changes no byte at 64×36.** The pipe's cue test stepped Draw Mesh; at
   64×36 a 9.5 m gauze puts about 59 weave cells in a pixel, so the weave per pixel and its
   average are the same bytes and the step never showed. It steps Linear Light.
@@ -331,17 +405,23 @@ pixel. Never measured inside Resolume; 4K not run.
 
 - **What is the plugin's:** the GLSL. kVersion, kVertex, kCommon and kScreenFragment are
   spliced unedited into `demo/shaders.js` by `demo/tools/check_shaders.py --write`, which
-  verify.sh runs: every piece character for character, the assembly on both sides, all 23
+  verify.sh runs: every piece character for character, the assembly on both sides, all 27
   uniforms named in `demo/port.js` (the ints through `setInt`, the ivec2s through
   `uniform2i`), and the SHA-256 of the C++ the port came from (Names.h, Controls.h/.cpp,
-  Model.h/.cpp whole; Scrim.h's ParamID; Scrim.cpp's constructor, asked(), ProcessOpenGL and
-  SetFloatParameter; GLState.h's unbind and bind).
+  Model.h/.cpp whole; Scrim.h's ParamID; Scrim.cpp's constructor, asked(), ProcessOpenGL,
+  SetFloatParameter and EnsureCoarse; GLState.h's unbind and bind).
 - **What is a port, in `demo/port.js`:** Controls.cpp's conversions, Model.cpp's Plan (in
   double: a JavaScript number is a double, so the FreqHi/FreqLo split is the same operations
   in the same precision, and only the upload rounds to float), and Scrim.cpp's constructor,
-  asked() and ProcessOpenGL. Not ported: the log and the About block; the Fault branches are
-  ported but the Fault uniform is 0, as shipped.
-- **Crosscheck** (`demo/tools/crosscheck/crosscheck.py`, by hand: Chrome, a GPU and smtest):
+  asked(), ProcessOpenGL and EnsureCoarse. Not ported: the log and the About block; the Fault
+  branches are ported but the Fault uniform is 0, as shipped.
+- **v0.1.1 in the demo:** the panel follows the new parameter order (Opacity first), and the
+  spill's coarse pass is ported. WebGL2 renders to RGBA32F only with
+  `EXT_color_buffer_float`; without it the page uses the full grid, as the plugin does when its
+  buffer will not complete. `demo/shaders.js` regenerated. **The Chrome crosscheck and
+  `port_numbers.py` below are v0.1.0's and were not re-run for v0.1.1**; only
+  `check_shaders.py` (in verify) has seen the new text.
+- **Crosscheck** (`demo/tools/crosscheck/crosscheck.py`, by hand: Chrome, a GPU and smtest; v0.1.0):
   the page renders its own two clips at each frame's time, reads back both inputs as the
   shader got them and its picture, and the same inputs go through `smtest --pipe --pipe-src`
   with the same `--set`s (and a `--script` for the cue case). M4 Max, GL 4.1 against Chrome's
@@ -355,7 +435,7 @@ pixel. Never measured inside Resolume; 4K not run.
   identical): one slider step (0.001) off on Back Light (77.4% identical), Front Light
   (87.9%), Spill Distance (97.7%), Mesh (40.4%, max 10), Open Area (88.8%) and Thread red
   (96.1%); the projection one frame late (max 173).
-- **Port numbers** (`port_numbers.py`, by hand: node): Plan's 37 fields from the plugin's own
+- **Port numbers** (`port_numbers.py`, by hand: node; v0.1.0): Plan's 37 fields from the plugin's own
   Controls.cpp and Model.cpp (`/usr/bin/c++ -O3`) against port.js under node, on 4,037 cases
   (the defaults, each control at 0 and 1, random sets at widths 1 to 16384): every int and
   boolean equal, 99.966% of doubles equal to the bit. The other 44 are 10 cases where a pow
@@ -370,16 +450,27 @@ pixel. Never measured inside Resolume; 4K not run.
   over at the defaults).
 - **Gaps, all said on the page:** the inputs are the kit's generated clips, a black layer or
   the visitor's picture (Dest only); the clips are premultiplied, as Arena's textures are, and
-  the plugin reads straight alpha, so soft alpha edges come out darker; Opacity and Linear
-  Light are sliders (Arena's fader binding, hidden index 0 and skipped picture at Opacity 0
-  measured on Scrim on 2026-11-18, below); the CPU half is
+  since v0.1.1 the plugin reads them that way (v0.1.0 read straight, and the page said soft
+  edges came out darker); Opacity is a slider (Arena's fader binding, hidden index 0 and skipped
+  picture at Opacity 0 measured on Scrim on 2026-11-18, below); the CPU half is
   checked by a reader, the crosscheck and port_numbers, not by smtest; textures are unpadded,
   so the padded path (`--mixer`) never runs; the hand bilinear runs only for a picture of the
   visitor's at a changed Composition size; the clock is the page's and only the clips use it;
   GLSL ES 3.00 (another GPU may round pow a level apart); the stats line and the presets are
   the page's; no About block, log or Fault.
 
-## What scrim showed in Arena (2026-11-18)
+## What v0.1.1 showed in Arena (2026-12-05)
+
+**macOS: Arena 7.29.0 33052**, the sweep's version-bumped build installed into Extra Effects,
+mounted by the sweep kit's mixer check over REST. Listed as a blend mode; 19 controls listed,
+starting Front Light, Pixel Fill, Linear Light, with Opacity hidden at parameter 0; Linear
+Light took a REST write. The log registers `SW Scrim` uid `SM01` category 2. Nothing else was
+tried: no frame was compared, the premultiplied fix was not looked at in Arena, and the fader
+binding at index 0 was not re-logged on Scrim (it was on wipe, Arena 7.29, 2026-11-29).
+
+**Windows: v0.1.1: WINDOWS_PENDING.**
+
+## What scrim showed in Arena (v0.1.0, 2026-11-18)
 
 The fleet's gate cannot gate a mixer, so it was mounted by hand over Arena's REST API and read
 through the plugin's own log and Arena's composition snapshot (`GET
@@ -452,10 +543,10 @@ over layer 2, layer 1's opacity at 0; everything restored after).
    gentler. Should Back Light default lower still, so a gauze reads opaque on first load?
 2. **The output is clamped to [0, 1]** before encoding. Arena composites in 8 bits, so nothing
    above 1 would survive anyway; a soft knee would keep highlights' colour.
-3. **Arena hands a mixer premultiplied inputs** (answered 2026-11-18, above). Scrim reads
-   straight, so a part-transparent texel's light is multiplied by its alpha twice. Should a
-   v0.2 read premultiplied (divide by alpha where alpha > 0, or take `rgb` as the light)?
-   The fleet's mixers were split; Arena's answer settles it for Arena, not for every host.
+3. **Arena hands a mixer premultiplied inputs** (answered 2026-11-18, above; acted on in
+   v0.1.1, which reads both inputs premultiplied). Not yet re-measured in Arena: the half-alpha
+   still should now read 231 / 170. Another host that hands straight textures would now get
+   soft edges too bright; none is known.
 4. **Arena skips a mixer's picture at layer Opacity 0** (answered, above): 7.29.0 on the Mac
    still runs the plugin but shows the layers below untouched; 7.27.1 on Windows never hands it
    0 and shows the same. Nothing in the plugin can change that; the
@@ -468,11 +559,20 @@ over layer 2, layer 1's opacity at 0; everything restored after).
    Ofcom's pattern thresholds when it covers more than a quarter of the screen. The release
    video keeps it to a fifth of the frame and the docs say so; Draw Mesh defaults on. Should
    it default off, or the moiré's contrast be capped?
+7. **The Opacity log is file I/O on the GL thread.** ProcessOpenGL still writes a log line for
+   each change of Opacity, up to 400 per instance (`kOpacityLines`): measurement logging from
+   the Arena study of whether the fader reaches the plugin, now settled. Each line opens,
+   appends and closes the file on Arena's GL thread. v0.1.1 left it; a candidate to drop, or to
+   cut to the first few.
 
 ## Not verified
 
-- In Resolume on test stills only (below): no real clips through a show, no timing inside
-  Resolume.
+- In Resolume on test stills only (v0.1.0, above): no real clips through a show, no timing
+  inside Resolume. v0.1.1 has only been listed in Arena on the Mac (above), never drawn there;
+  on Windows: WINDOWS_PENDING.
+- The coarse spill pass has not run under `--glstate`, `--state` or in Arena: it engages only
+  for discs over 4 px, which none of those runs meet. `--cost` is its only check.
+- The demo's Chrome crosscheck and `port_numbers.py` were not re-run for v0.1.1.
 - No other GPU. llvmpipe only inside Arena on win-lab, over test stills (above); the harness's
   checks have not run there.
 - The physics is checked against the model, not against a gauze: no photograph or
@@ -495,7 +595,12 @@ over layer 2, layer 1's opacity at 0; everything restored after).
   stale-size and clock faults; the plugin declares no clock.
 - `--state` on the software renderer compares within 5.39e-5 (two evaluations' bound, ×3), not
   0 bits: the renderer's floats for a draw it has not met move by up to 7 ULP.
-- `--bench` runs 720p and 1080p only (no 4K loops on a shared Mac).
+- `--bench` runs 720p and 1080p only (no 4K loops on a shared Mac). `--cost` renders 2560 and
+  3840 wide but does not time them.
+- The spill's disc over 4 px is gathered from a box-mean copy of the projection (k × k pixels
+  to a texel), not the projection itself: not in the spec, added in v0.1.1 to bound the cost.
+- Index 0 is Opacity (v0.1.1), not a sacrificial Linear Light.
+- The inputs are read as premultiplied (v0.1.1), not straight as the spec decided.
 - The sRGB budget is 6e-6, not penumbra's 4e-6: two decoded factors per term here, one there.
 - Defaults as measured: Front Light 12.2665, Back Light 8.0279.
 - Scrim has no option parameter, so `--set`'s option-name path is unreachable from verify;

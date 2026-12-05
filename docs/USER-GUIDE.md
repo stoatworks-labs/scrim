@@ -33,22 +33,43 @@ Light at its default and Back Light 0: the gauze is a screen. Middle, both light
 both. Right, Front Light 0 and Back Light at its default: the scene
 through the gauze.*
 
-> **Before you rely on this:** this is **v0.1.0**, the first release, and early days. The
+> **Before you rely on this:** this is **v0.1.1**, the second release, and early days. The
 > light is measured, not just asserted. An offline harness drives the plugin's own code with
 > two real inputs, at two sizes, on an Apple Silicon Mac's GPU and again on Apple's software
 > renderer. With nothing behind the gauze lit, the projection comes back with **0** of
 > 5,529,600 values different; a dark backstage shows **nothing** of the scene, at any open
 > area, whatever Back Light says. The spill's edges sit where similar triangles put them to
-> about a tenth of a pixel, and its blur matches the lens's circle of confusion. Seventeen
-> deliberately wrong versions of the plugin and thirty-nine one-character sabotages of its
+> about a tenth of a pixel, and its blur matches the lens's circle of confusion. Eighteen
+> deliberately wrong versions of the plugin and forty-two one-character sabotages of its
 > code are all caught, and every control changes the picture. In Resolume Arena 7.29.0 on a
-> Mac it registers as a mixer, hides only the parameter Arena always hides, takes its Opacity
-> from the layer's fader and draws what the harness draws, to about a level in 255; in Arena 7.27.1 on Windows, on a PC
-> with no GPU, it did the same. But that was over test stills, and Arena showed two things to know about: see
-> [Known limits](#known-limits). **Try it on a spare layer first**, and shout if anything
-> misbehaves.
+> Mac, v0.1.0 registered as a mixer, hid only the parameter Arena always hides, took its
+> Opacity from the layer's fader and drew what the harness draws, to about a level in 255; in
+> Arena 7.27.1 on Windows, on a PC with no GPU, it did the same. That was over test stills.
+> v0.1.1 has been loaded into Arena 7.29 on a Mac and lists its controls there, with Opacity the
+> hidden one, but hasn't been drawn there yet. v0.1.1 on Windows: WINDOWS_PENDING. Arena showed
+> one thing to know about: see [Known limits](#known-limits). **Try it on a spare layer
+> first**, and shout if anything misbehaves.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
+
+---
+
+## New in v0.1.1
+
+- **Keyed clips look right.** Soft or semi-transparent edges, on either layer, are no longer
+  too dark. Resolume hands a mixer its pictures with the transparency already multiplied in,
+  and v0.1.0 multiplied it in again; v0.1.1 reads them as Resolume sends them.
+- **Linear Light can be switched off.** In v0.1.0 it sat in the one slot Resolume hides, stuck
+  on. Opacity sits there now, still driven by the layer's fader. A composition saved with
+  v0.1.0 keeps its settings: Resolume matches controls by name.
+- **Big out-of-focus spills are cheaper.** A narrow Gauze Width with a large Spill Distance
+  used to cost much more at 1080p and 4K; see [Performance](#performance).
+- **It no longer disturbs Resolume's own drawing state**, and making an instance writes
+  nothing to disk at construction: the log folder is made the first time the plugin is set up
+  to draw.
+
+There are no presets in Resolume's preset menu for SW Scrim: Stoatworks' presets are written
+for effects and sources, and this is a mixer.
 
 ---
 
@@ -143,20 +164,12 @@ picture: the weave beats against the pixels in a moiré, as a real gauze does on
 
 ---
 
-## The Light group
-
-**Linear Light** (on). The light adds in linear light, as light really adds. Off does the same
-arithmetic on the gamma-encoded values, which looks harsher and less like light. **Resolume
-hides this control**: Arena never shows a mixer's first parameter, so it sits there on
-purpose, on, and stays on.
-
----
-
 ## The Projector group
 
 **Opacity** (default 1). The projector's level. Resolume puts the **layer's opacity fader**
 on a mixer parameter named Opacity, so in Arena this is the fader on the projection's layer,
-not a control in the blend mode's panel. It scales the projection's light, on the threads
+not a control in the blend mode's panel. It is the first control, the one Resolume hides from
+the panel, so nothing you need to reach is lost there. It scales the projection's light, on the threads
 and through the holes, and nothing else. **At exactly 0, Resolume shows the layer below as it
 is** (see [Known limits](#known-limits)): stop at 1% instead.
 
@@ -170,6 +183,14 @@ The slider is squared, so the low levels get most of its travel.
 **Pixel Fill** (0.5 to 1, default 0.92). How much of each projector pixel is lit: a DLP
 mirror covers about 92% of its pixel, with dark gaps between. Only matters with **Draw Mesh**
 on, where those gaps are what beats against the weave.
+
+---
+
+## The Light group
+
+**Linear Light** (on). The light adds in linear light, as light really adds. Off does the same
+arithmetic on the gamma-encoded values, which looks harsher and less like light. (In v0.1.0
+this was the first control, which Resolume hides, so it was stuck on.)
 
 ---
 
@@ -302,10 +323,13 @@ demo](https://scrim-demo.stoatworks-labs.com/) carries the same note at the top.
 ## Performance
 
 On the Mac it was measured on (an Apple M4 Max, shared with other work), each frame timed
-alone on the GPU's own clock after a warm-up: about **0.2 ms** a frame at 1080p on the
-defaults, and **2.3 ms** with the biggest out-of-focus spill the controls allow (a 2 m gauze,
-Spill Distance 3, Audience 16). Another GPU will differ, and nothing has been timed inside
-Resolume.
+alone on the GPU's own clock after a warm-up: about **0.3 ms** a frame at 1080p on the
+defaults, and **0.7 ms** with the biggest out-of-focus spill the controls allow (a 2 m gauze,
+Spill Distance 3, Audience 16). In v0.1.0 that spill took 2.3 ms, and its cost grew with the
+size of the output; from v0.1.1 a wide spill is gathered from a coarse copy of the
+projection's light, so it stays bounded at 4K, where the copy takes about 15 MB of graphics
+memory. On a machine with no GPU (Apple's software renderer) the same frame went from about
+27 s to about 4 s. Another GPU will differ, and nothing has been timed inside Resolume.
 
 ---
 
@@ -320,16 +344,15 @@ Resolume.
 - **When the fader reaches 0 the picture jumps.** Resolume shows the layer below as it is when
   a layer's opacity is exactly 0, without the gauze, the Back Light or the Wash. Stop at 1%,
   or use Front Light for the projector and leave the fader up.
-- **The soft edges of a keyed clip look dark.** Resolume hands a mixer its pictures with the
-  transparency already multiplied in, and Scrim multiplies it in again. See
-  [Known limits](#known-limits).
+- **The soft edges of a keyed clip look dark.** That was v0.1.0, which multiplied the
+  transparency in a second time. Update to v0.1.1.
 - **There are stripes or a shimmer.** That's the moiré: the weave beating against the
   projector's pixels, as a camera sees on a real gauze. It changes with Mesh, Pixel Fill,
   Gauze Width and the composition's size. Turn Draw Mesh off to average it away.
 - **The fader doesn't do anything.** Opacity is the layer's opacity fader in Resolume, not a
   control in the blend mode's panel.
-- **There's no Linear Light control.** Resolume hides a mixer's first parameter. It's on, as
-  it should be.
+- **There's no Linear Light control.** That was v0.1.0, where it sat in the first slot, which
+  Resolume hides. Update to v0.1.1, where it's in the Light group.
 - **As a transition, it looks odd.** SW Scrim is in the layer's transition list too, but it's
   meant as a blend mode, and it hasn't been tried as a transition.
 
@@ -337,16 +360,15 @@ Resolume.
 
 ## Known limits
 
-- **Tried in Resolume on test stills only.** It loads and draws in Resolume Arena 7.29.0 on a
-  Mac and in Arena 7.27.1 on Windows, but nobody has yet run it with real clips through a show, or timed it
-  inside Resolume.
-- **Pixels that are partly transparent come out too dark.** Resolume hands a mixer its
-  pictures premultiplied (the colour already multiplied by the transparency), and Scrim reads
-  them as straight colour, so it multiplies by the transparency again. Opaque pixels are
-  exact, and fully transparent ones give no light either way, but a white pixel at half
-  transparency gives about a fifth of the light it should (83 instead of 170 on an 8-bit
-  scale, measured in Arena). Use opaque clips on both layers, or flatten a clip with alpha
-  onto black first.
+- **Tried in Resolume on test stills only.** v0.1.0 loaded and drew in Resolume Arena 7.29.0
+  on a Mac and in Arena 7.27.1 on Windows; v0.1.1 has been loaded in Arena 7.29 on a Mac and its
+  controls listed, but not yet drawn there (on Windows: WINDOWS_PENDING). Nobody has yet run it
+  with real clips through a show, or timed it inside Resolume.
+- **Partly transparent pixels: fixed in v0.1.1, not yet seen in Resolume.** v0.1.0 made them
+  too dark (white at half transparency gave 83 instead of 170 on an 8-bit scale, measured in
+  Arena). v0.1.1 reads Resolume's pictures as Resolume sends them, and the harness shows half
+  transparency giving half the light, but nobody has looked at a keyed clip through v0.1.1 in
+  Arena yet.
 - **At opacity 0 Resolume shows the layer below as it is.** At a layer opacity of exactly 0
   it shows the layers below untouched instead of Scrim's picture: no Back Light, no Wash, no
   gauze. (On a Mac, Arena 7.29.0 kept running Scrim at 0; on Windows, 7.27.1 never handed it
