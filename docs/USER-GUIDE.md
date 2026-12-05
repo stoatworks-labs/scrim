@@ -46,7 +46,7 @@ through the gauze.*
 > Opacity from the layer's fader and drew what the harness draws, to about a level in 255; in
 > Arena 7.27.1 on Windows, on a PC with no GPU, it did the same. That was over test stills.
 > v0.1.1 has been loaded into Arena 7.29 on a Mac and lists its controls there, with Opacity the
-> hidden one, but hasn't been drawn there yet. v0.1.1 on Windows: WINDOWS_PENDING. Arena showed
+> hidden one, but hasn't been drawn there yet. v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Scrim listed as a blend mode; 19 controls listed, starting Front Light, Pixel Fill, Linear Light, Opacity hidden; Linear Light take values, over REST. Arena showed
 > one thing to know about: see [Known limits](#known-limits). **Try it on a spare layer
 > first**, and shout if anything misbehaves.
 >
@@ -362,7 +362,7 @@ memory. On a machine with no GPU (Apple's software renderer) the same frame went
 
 - **Tried in Resolume on test stills only.** v0.1.0 loaded and drew in Resolume Arena 7.29.0
   on a Mac and in Arena 7.27.1 on Windows; v0.1.1 has been loaded in Arena 7.29 on a Mac and its
-  controls listed, but not yet drawn there (on Windows: WINDOWS_PENDING). Nobody has yet run it
+  controls listed, but not yet drawn there (on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Scrim listed as a blend mode; 19 controls listed, starting Front Light, Pixel Fill, Linear Light, Opacity hidden; Linear Light take values, over REST). Nobody has yet run it
   with real clips through a show, or timed it inside Resolume.
 - **Partly transparent pixels: fixed in v0.1.1, not yet seen in Resolume.** v0.1.0 made them
   too dark (white at half transparency gave 83 instead of 170 on an 8-bit scale, measured in

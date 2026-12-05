@@ -468,7 +468,7 @@ Light took a REST write. The log registers `SW Scrim` uid `SM01` category 2. Not
 tried: no frame was compared, the premultiplied fix was not looked at in Arena, and the fader
 binding at index 0 was not re-logged on Scrim (it was on wipe, Arena 7.29, 2026-11-29).
 
-**Windows: v0.1.1: WINDOWS_PENDING.**
+**Windows: v0.1.1: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Scrim listed as a blend mode; 19 controls listed, starting Front Light, Pixel Fill, Linear Light, Opacity hidden; Linear Light take values, over REST.**
 
 ## What scrim showed in Arena (v0.1.0, 2026-11-18)
 
@@ -569,7 +569,7 @@ over layer 2, layer 1's opacity at 0; everything restored after).
 
 - In Resolume on test stills only (v0.1.0, above): no real clips through a show, no timing
   inside Resolume. v0.1.1 has only been listed in Arena on the Mac (above), never drawn there;
-  on Windows: WINDOWS_PENDING.
+  on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Scrim listed as a blend mode; 19 controls listed, starting Front Light, Pixel Fill, Linear Light, Opacity hidden; Linear Light take values, over REST.
 - The coarse spill pass has not run under `--glstate`, `--state` or in Arena: it engages only
   for discs over 4 px, which none of those runs meet. `--cost` is its only check.
 - The demo's Chrome crosscheck and `port_numbers.py` were not re-run for v0.1.1.

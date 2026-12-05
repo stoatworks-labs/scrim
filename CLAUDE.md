@@ -126,7 +126,7 @@ its "As built" section says where the code departs from it.
   real clips through a show, never timed inside Resolume.
 - v0.1.1 in Arena: loaded on the Mac (7.29) and its controls listed, Opacity hidden at index
   0, Linear Light writable over REST; not drawn there, so the premultiplied fix is unseen in
-  Arena. v0.1.1 on Windows: WINDOWS_PENDING.
+  Arena. v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Scrim listed as a blend mode; 19 controls listed, starting Front Light, Pixel Fill, Linear Light, Opacity hidden; Linear Light take values, over REST.
 - At layer Opacity 0 Arena shows the layers below instead of Scrim's picture.
 - No OpenFX port. No Arena presets: the fleet's preset kit mounts effects and sources, and
   this is a mixer.

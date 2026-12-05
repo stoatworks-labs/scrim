@@ -174,7 +174,7 @@ never with real clips through a show, never timed inside Resolume. v0.1.1 has be
 Arena 7.29 on a Mac, where it is listed as a blend mode and its 19 controls are listed starting
 Front Light, Pixel Fill, Linear Light, with Opacity hidden at parameter 0; Linear Light took a
 write over REST. Nothing more of v0.1.1 has been tried in Arena. v0.1.1 on Windows:
-WINDOWS_PENDING. The macOS release builds are Developer ID-signed and notarised. `oxbow probe` reads the
+loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Scrim listed as a blend mode; 19 controls listed, starting Front Light, Pixel Fill, Linear Light, Opacity hidden; Linear Light take values, over REST. The macOS release builds are Developer ID-signed and notarised. `oxbow probe` reads the
 bundle as a host does (`SW Scrim` / `SM01` / **mixer**, two inputs, parameter 0 Opacity, a
 standard parameter named Opacity), and `oxbow selftest`, an effect host that hands the plugin
 one input, is refused on its first frame, as a mixer must refuse it. `tools/verify.sh` passes,
