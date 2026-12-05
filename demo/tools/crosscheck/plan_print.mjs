@@ -21,7 +21,8 @@ for await (const line of lines) {
   text += ` ${a.drawMesh ? 1 : 0}`;
   text += put(a.widthM);
   for (const v of [...s.reflect, s.frontGain, s.back, s.wash, s.spillGain, s.magnification, s.apparent, s.invApparent, s.radiusPx]) text += put(v);
-  text += ` ${s.radiusCapped ? 1 : 0}`;
+  text += ` ${s.radiusCapped ? 1 : 0} ${s.coarse}`;
+  text += put(s.gridRadius);
   for (const v of [s.pitchPx, ...s.freq]) text += put(v);
   text += ` ${s.freqHi[0]} ${s.freqHi[1]}`;
   for (const v of [...s.freqLo, ...s.openAxis, s.aperture]) text += put(v);

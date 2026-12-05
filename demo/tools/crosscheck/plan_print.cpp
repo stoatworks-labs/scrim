@@ -22,10 +22,10 @@ using namespace scrim;
 
 enum : int
 {
-	PT_LINEAR_LIGHT,
 	PT_OPACITY,
 	PT_FRONT_LIGHT,
 	PT_PIXEL_FILL,
+	PT_LINEAR_LIGHT,
 	PT_BACK_LIGHT,
 	PT_WASH,
 	PT_SPILL_DISTANCE,
@@ -88,7 +88,8 @@ int main()
 		put( a.widthM );
 		for( double v : { s.reflect[ 0 ], s.reflect[ 1 ], s.reflect[ 2 ], s.frontGain, s.back, s.wash, s.spillGain, s.magnification, s.apparent, s.invApparent, s.radiusPx } )
 			put( v );
-		std::printf( " %d", s.radiusCapped ? 1 : 0 );
+		std::printf( " %d %d", s.radiusCapped ? 1 : 0, s.coarse );
+		put( s.gridRadius );
 		for( double v : { s.pitchPx, s.freq[ 0 ], s.freq[ 1 ] } )
 			put( v );
 		std::printf( " %d %d", s.freqHi[ 0 ], s.freqHi[ 1 ] );

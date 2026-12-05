@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(Scrim
-    VERSION 0.1.0
+    VERSION 0.1.1
     LANGUAGES CXX
 )
 
@@ -158,7 +158,7 @@ if(SCRIM_BUILD_TOOLS AND APPLE)
         "-framework AppKit"
     )
 
-    foreach(check names mixer closed unlit superpose spill moire alpha state mutation)
+    foreach(check names construct glstate mixer closed unlit superpose spill moire alpha state cost mutation)
         add_test(NAME ${check} COMMAND smtest --${check})
     endforeach()
 endif()

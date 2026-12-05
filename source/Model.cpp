@@ -53,6 +53,9 @@ Setup Plan( const Asked& asked, int width, int fault, double seconds )
 	const double radius    = radiusM / widthM * width;
 	s.radiusCapped         = radius > kMaxRadiusPx;
 	s.radiusPx             = std::min( radius, kMaxRadiusPx );
+	//The gather's work, bounded (kCoarseRadiusPx).
+	s.coarse     = ( s.radiusPx > kCoarseRadiusPx && !( fault & kFaultFineSpill ) ) ? static_cast< int >( std::ceil( s.radiusPx / kCoarseRadiusPx ) ) : 1;
+	s.gridRadius = s.radiusPx / s.coarse;
 
 	//The weave: a cell Mesh wide and Mesh / 2 tall, threads t wide both ways.
 	double mesh = std::max( asked.meshMm, 1e-6 );

@@ -2,8 +2,9 @@
 
 /**
     smtest's plumbing: checks, pictures, a headless GL context and the
-    two-input rig. penumbra's putest's, adapted: the inputs here are STRAIGHT
-    alpha (the decision in SPEC-scrim.md), either can be a float texture, and
+    two-input rig. penumbra's putest's, adapted: the pictures here are
+    STRAIGHT alpha and the rig premultiplies them on upload, as Resolume does
+    before a mixer sees them (MixRig::premultiplied), either can be a float texture, and
     there is no model of the plugin in here at all -- every prediction is made
     in main.cpp from the harness's own constants (ShowTex's, Panasonic's, TI's)
     and its own sRGB pair.
@@ -692,19 +693,51 @@ struct MixRig
 		glBindTexture( GL_TEXTURE_2D, 0 );
 	}
 
+	/// What Resolume does to a clip before a mixer sees it: premultiply.
+	/// Every picture the checks make is STRAIGHT alpha and every prediction is
+	/// made from it; the rig hands the plugin what Arena 7.29 hands it, a
+	/// premultiplied texture (measured on SW Scrim). Bytes round to nearest,
+	/// as a GPU's 8-bit premultiply does; opaque pixels are unchanged.
+	static Image premultiplied( const Image& straight )
+	{
+		Image out( straight );
+		for( size_t i = 0; i + 3 < out.size(); i += 4 )
+			for( size_t c = 0; c < 3; ++c )
+				out[ i + c ] = static_cast< unsigned char >( ( straight[ i + c ] * straight[ i + 3 ] + 127 ) / 255 );
+		return out;
+	}
+	static ImageF premultiplied( const ImageF& straight )
+	{
+		ImageF out( straight );
+		for( size_t i = 0; i + 3 < out.size(); i += 4 )
+			for( size_t c = 0; c < 3; ++c )
+				out[ i + c ] = straight[ i + c ] * straight[ i + 3 ];
+		return out;
+	}
+
+	/// Straight pictures in, premultiplied textures out (see premultiplied).
 	void UploadDest( const Image& bottomUp )
 	{
-		upload( destTexture, destSpec, bottomUp.data(), false );
+		upload( destTexture, destSpec, premultiplied( bottomUp ).data(), false );
 	}
 	void UploadDest( const ImageF& bottomUp )
 	{
-		upload( destTexture, destSpec, bottomUp.data(), true );
+		upload( destTexture, destSpec, premultiplied( bottomUp ).data(), true );
 	}
 	void UploadSrc( const Image& bottomUp )
 	{
-		upload( srcTexture, srcSpec, bottomUp.data(), false );
+		upload( srcTexture, srcSpec, premultiplied( bottomUp ).data(), false );
 	}
 	void UploadSrc( const ImageF& bottomUp )
+	{
+		upload( srcTexture, srcSpec, premultiplied( bottomUp ).data(), true );
+	}
+	/// The texture's texels exactly as given: for a texel no premultiply makes.
+	void UploadDestRaw( const ImageF& bottomUp )
+	{
+		upload( destTexture, destSpec, bottomUp.data(), true );
+	}
+	void UploadSrcRaw( const ImageF& bottomUp )
 	{
 		upload( srcTexture, srcSpec, bottomUp.data(), true );
 	}

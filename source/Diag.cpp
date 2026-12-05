@@ -4,6 +4,7 @@
 #include <ctime>
 #include <fstream>
 #include <mutex>
+#include <vector>
 
 #if defined( _WIN32 )
 	#include <windows.h>
@@ -21,6 +22,12 @@ constexpr const char* kAppName = "scrim";
 std::mutex g_mutex;
 std::string g_path;
 bool g_ready = false;
+
+/// Lines logged before init() -- SetHostInfo arrives before the first
+/// InitGL -- held in memory, stamped, and written when the folder exists.
+/// Capped: a host that never calls InitGL must not grow this for ever.
+std::vector< std::string > g_pending;
+constexpr size_t kMaxPending = 64;
 
 std::string environmentVariable( const char* name )
 {
@@ -60,13 +67,9 @@ std::string logDirectory()
 
 /// Make the log directory, WITHOUT a shell.
 ///
-/// This used to be `std::system( "mkdir -p ..." )`, which was harmless while
-/// it only ran when a plugin instance was created. It is now also reached
-/// from a file-scope constructor -- i.e. from inside dlopen, on whichever of
-/// the host's threads is scanning the plugin folder -- and fork() from there
-/// can inherit a malloc lock held by another thread and hang the child before
-/// it ever reaches exec. mkdir() is a syscall and has no such problem. It is
-/// also the end of quoting a path into a shell command.
+/// mkdir(2) one component at a time: no shell, no fork, no quoting of a path
+/// into a command. Called only from init(), which runs in the first InitGL --
+/// never in a constructor, which must touch no disk.
 void createDirectories( const std::string& path )
 {
 #if defined( _WIN32 )
@@ -104,11 +107,20 @@ std::string timestamp( const char* format )
 	return buffer;
 }
 
+std::string line( const char* level, const std::string& message )
+{
+	return timestamp( "%Y-%m-%dT%H:%M:%S" ) + " " + level + " " + kAppName + ": " + message;
+}
+
 void write( const char* level, const std::string& message )
 {
 	std::lock_guard<std::mutex> lock( g_mutex );
 	if( !g_ready )
+	{
+		if( g_pending.size() < kMaxPending )
+			g_pending.push_back( line( level, message ) );
 		return;
+	}
 
 	// Opened and closed per line rather than held open. An effect logs a
 	// handful of lines per session, and a plugin holding a file handle open
@@ -117,8 +129,7 @@ void write( const char* level, const std::string& message )
 	std::ofstream file( g_path, std::ios::app );
 	if( !file )
 		return;
-	file << timestamp( "%Y-%m-%dT%H:%M:%S" ) << " " << level << " " << kAppName << ": " << message
-		 << std::endl;
+	file << line( level, message ) << std::endl;
 }
 } // namespace
 
@@ -137,6 +148,14 @@ void init()
 		g_path = directory + "/" + kAppName + "." + timestamp( "%Y-%m-%d" ) + ".log";
 #endif
 		g_ready = true;
+		if( !g_pending.empty() )
+		{
+			std::ofstream file( g_path, std::ios::app );
+			for( const std::string& held : g_pending )
+				if( file )
+					file << held << '\n';
+			g_pending.clear();
+		}
 	}
 
 	info( std::string( "plugin loaded build=" ) + __DATE__ + " " + __TIME__ );

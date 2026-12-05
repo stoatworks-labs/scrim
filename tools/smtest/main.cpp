@@ -8,15 +8,18 @@
 
         smtest --out /tmp/f.png      a picture, through the real plugin
         smtest --list                every parameter, for the sweep
-        smtest --names               names, index 0, Opacity, the defaults against their sources
+        smtest --names               names, index 0 (Opacity), the defaults against their sources
         smtest --mixer               the guards; two inputs, two sizes; the padding never shows; GL state back
         smtest --closed              flat inputs: out = rho(1-phi)(Op FL Src + Wash) + phi Dest (Back + phi Op FL Src / M^2)
         smtest --unlit               nothing behind lit gives the gauze image unchanged; a dark backstage stays invisible
         smtest --superpose           light adds: all three lights = the sum of each alone, in linear light
         smtest --spill               the spill's size (M_app), brightness (phi^2 / M^2) and blur (the circle of confusion)
         smtest --moire               the beat between the weave and the projector's pixels: frequency, fill factor, mean
-        smtest --alpha               straight alpha honoured on both inputs; the output opaque
+        smtest --alpha               premultiplied inputs (as Arena hands them) honoured on both; the output opaque
         smtest --state               no state and no clock: frames, clocks, a resize mid-run, a fresh instance
+        smtest --glstate             a host's own GL state back after InitGL, a frame and DeInitGL
+        smtest --construct           constructors under 1 ms, the first included; no disk until InitGL
+        smtest --cost                the spill's gather bounded at every size; the coarse gather still the spill
         smtest --mutation            one character of the shipped GLSL fails --closed
         smtest --bench               ms/frame at 720p and 1080p
         smtest --pipe                raw frames in, raw frames out (two inputs)
@@ -36,6 +39,10 @@
 
 #include "Harness.h"
 
+#include "Diag.h"
+
+#include <sys/stat.h>
+#include <iterator>
 #include <thread>
 
 namespace
@@ -266,11 +273,17 @@ int runNames()
 	const std::string id = names::kMixerId, shown = names::kMixerName;
 	Check( id == "SM01" && shown == "SW Scrim" && shown.size() <= 16, "the plugin is " + shown + fmt( " (%.0f bytes), id ", shown.size() ) + id );
 
-	//Index 0 is sacrificial: Arena does not expose a mixer's first parameter
-	//(genlock, wipe, relay, lenticular, pepper), so its default must be right for ever.
+	//Index 0 is hidden: Arena does not show a mixer's first parameter (genlock,
+	//wipe, relay, lenticular, pepper) and does not drive it; it drives the
+	//control NAMED Opacity wherever it sits (wipe, Arena 7.29). So index 0
+	//must be Opacity, and no other control may be unreachable there.
 	const char* first = mixer.GetParamName( 0 );
-	Check( first != nullptr && std::strcmp( first, "Linear Light" ) == 0 && mixer.GetParamType( 0 ) == FF_TYPE_BOOLEAN && mixer.GetFloatParameter( 0 ) == 1.0f,
-	       std::string( "parameter 0, which Arena hides, is " ) + ( first ? first : "(none)" ) + " (boolean, default on)" );
+	Check( first != nullptr && std::strcmp( first, "Opacity" ) == 0,
+	       std::string( "parameter 0, which Arena hides and the layer fader drives by name, is " ) + ( first ? first : "(none)" ) );
+	const char* linearName = mixer.GetParamName( Scrim::PT_LINEAR_LIGHT );
+	Check( Scrim::PT_LINEAR_LIGHT != 0 && linearName != nullptr && std::strcmp( linearName, "Linear Light" ) == 0
+	           && mixer.GetParamType( Scrim::PT_LINEAR_LIGHT ) == FF_TYPE_BOOLEAN && mixer.GetFloatParameter( Scrim::PT_LINEAR_LIGHT ) == 1.0f,
+	       "Linear Light is a boolean, on, and not at index 0, where nobody could turn it off" );
 	const char* opacity = mixer.GetParamName( Scrim::PT_OPACITY );
 	Check( opacity != nullptr && std::strcmp( opacity, "Opacity" ) == 0 && mixer.GetParamType( Scrim::PT_OPACITY ) == FF_TYPE_STANDARD
 	           && mixer.GetFloatParameter( Scrim::PT_OPACITY ) == 1.0f,
@@ -531,6 +544,292 @@ int runMixer()
 	Negative( leaked > 0, fmt( "a texture left bound on unit 1 fails %.0f assertion(s)", leaked ) );
 	atBothRasters( mixerCheck, { { kFaultPadded, "an input read over its hardware size (the padding shows)" },
 	                             { kFaultHardwareBilinear, "a resized input through the texture's own filter" } } );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --glstate: a host with its own state bound -- a vertex array and array
+// buffer, a program, a texture on each of units 0..2 with unit 2 active,
+// separate draw and read framebuffers, a renderbuffer, pack/unpack
+// alignment and row lengths, a blend equation -- finds every piece of it
+// back after InitGL, after a frame, and after DeInitGL.
+//---------------------------------------------------------------------------
+struct HostState
+{
+	GLint vao = 0, arrayBuffer = 0, program = 0, active = 0, textures[ 3 ] = {}, drawFbo = 0, readFbo = 0, renderbuffer = 0;
+	GLint packAlign = 0, unpackAlign = 0, packRow = 0, unpackRow = 0, eqRgb = 0, eqAlpha = 0, viewport[ 4 ] = {};
+	GLint blendSrc = 0, blendDst = 0;
+	GLboolean blend = GL_FALSE, depth = GL_FALSE, scissor = GL_FALSE;
+	GLfloat clear[ 4 ] = {};
+
+	static HostState Read()
+	{
+		HostState s;
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &s.vao );
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &s.arrayBuffer );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &s.program );
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &s.active );
+		for( int u = 0; u < 3; ++u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &s.textures[ u ] );
+		}
+		glActiveTexture( static_cast< GLenum >( s.active ) );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &s.drawFbo );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &s.readFbo );
+		glGetIntegerv( GL_RENDERBUFFER_BINDING, &s.renderbuffer );
+		glGetIntegerv( GL_PACK_ALIGNMENT, &s.packAlign );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &s.unpackAlign );
+		glGetIntegerv( GL_PACK_ROW_LENGTH, &s.packRow );
+		glGetIntegerv( GL_UNPACK_ROW_LENGTH, &s.unpackRow );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &s.eqRgb );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &s.eqAlpha );
+		glGetIntegerv( GL_BLEND_SRC_RGB, &s.blendSrc );
+		glGetIntegerv( GL_BLEND_DST_RGB, &s.blendDst );
+		glGetIntegerv( GL_VIEWPORT, s.viewport );
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, s.clear );
+		s.blend   = glIsEnabled( GL_BLEND );
+		s.depth   = glIsEnabled( GL_DEPTH_TEST );
+		s.scissor = glIsEnabled( GL_SCISSOR_TEST );
+		return s;
+	}
+
+	/// The pieces that differ, by name; empty when none do.
+	std::string Diff( const HostState& o ) const
+	{
+		std::string d;
+		auto one = [ & ]( bool same, const char* what ) {
+			if( !same )
+				d += std::string( d.empty() ? "" : ", " ) + what;
+		};
+		one( vao == o.vao, "vertex array" );
+		one( arrayBuffer == o.arrayBuffer, "array buffer" );
+		one( program == o.program, "program" );
+		one( active == o.active, "active unit" );
+		one( textures[ 0 ] == o.textures[ 0 ], "unit 0's texture" );
+		one( textures[ 1 ] == o.textures[ 1 ], "unit 1's texture" );
+		one( textures[ 2 ] == o.textures[ 2 ], "unit 2's texture" );
+		one( drawFbo == o.drawFbo, "draw framebuffer" );
+		one( readFbo == o.readFbo, "read framebuffer" );
+		one( renderbuffer == o.renderbuffer, "renderbuffer" );
+		one( packAlign == o.packAlign && unpackAlign == o.unpackAlign, "pack/unpack alignment" );
+		one( packRow == o.packRow && unpackRow == o.unpackRow, "pack/unpack row length" );
+		one( eqRgb == o.eqRgb && eqAlpha == o.eqAlpha, "blend equation" );
+		one( blend == o.blend && blendSrc == o.blendSrc && blendDst == o.blendDst, "blend" );
+		one( depth == o.depth && scissor == o.scissor, "depth/scissor" );
+		one( std::memcmp( viewport, o.viewport, sizeof( viewport ) ) == 0, "viewport" );
+		one( std::memcmp( clear, o.clear, sizeof( clear ) ) == 0, "clear colour" );
+		return d;
+	}
+};
+
+GLuint hostProgram()
+{
+	const char* vs = "#version 410 core\nlayout( location = 0 ) in vec4 p;\nvoid main() { gl_Position = p; }\n";
+	const char* fs = "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n";
+	const GLuint v = glCreateShader( GL_VERTEX_SHADER ), f = glCreateShader( GL_FRAGMENT_SHADER );
+	glShaderSource( v, 1, &vs, nullptr );
+	glShaderSource( f, 1, &fs, nullptr );
+	glCompileShader( v );
+	glCompileShader( f );
+	const GLuint prog = glCreateProgram();
+	glAttachShader( prog, v );
+	glAttachShader( prog, f );
+	glLinkProgram( prog );
+	glDeleteShader( v );
+	glDeleteShader( f );
+	return prog;
+}
+
+/// Returns the pieces left changed after InitGL, a frame and DeInitGL.
+void glStateCheck( int fault )
+{
+	const int W = 320, H = 180;
+	Target out, other;
+	out.Init( W, H, false );
+	other.Init( W, H, false );
+	GLuint vao = 0, vbo = 0, rb = 0, hostTex[ 3 ] = {};
+	glGenVertexArrays( 1, &vao );
+	glGenBuffers( 1, &vbo );
+	glGenRenderbuffers( 1, &rb );
+	for( GLuint& tex : hostTex )
+		tex = makeTexture( 4, 4, false, nullptr );
+	const GLuint prog = hostProgram();
+	const Image stage = stageCard( W, H ), shown = projectionCard( W, H );
+	const GLuint destTex = makeTexture( W, H, false, stage.data() ), srcTex = makeTexture( W, H, false, shown.data() );
+
+	auto dirty = [ & ] {
+		glBindVertexArray( vao );
+		glBindBuffer( GL_ARRAY_BUFFER, vbo );
+		glUseProgram( prog );
+		for( int u = 0; u < 3; ++u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, hostTex[ u ] );
+		}
+		glActiveTexture( GL_TEXTURE2 );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, out.fbo );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, other.fbo );
+		glBindRenderbuffer( GL_RENDERBUFFER, rb );
+		glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 8 );
+		glPixelStorei( GL_PACK_ROW_LENGTH, 7 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 9 );
+		glEnable( GL_BLEND );
+		glBlendEquationSeparate( GL_FUNC_REVERSE_SUBTRACT, GL_MAX );
+		glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO );
+		glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+		glViewport( 0, 0, W, H );
+		return HostState::Read();
+	};
+	auto undirty = [] {
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		glUseProgram( 0 );
+		for( int u = 2; u >= 0; --u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+		}
+		glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_PACK_ROW_LENGTH, 0 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 0 );
+		glBlendEquation( GL_FUNC_ADD );
+		glDisable( GL_BLEND );
+	};
+
+	{
+		Scrim plugin;
+		plugin.SetFaultForTest( fault );
+		FFGLViewportStruct viewport = {};
+		viewport.width              = W;
+		viewport.height             = H;
+
+		HostState before   = dirty();
+		const FFResult ini = plugin.InitGL( &viewport );
+		std::string left   = before.Diff( HostState::Read() );
+		Check( ini == FF_SUCCESS && left.empty(), "InitGL (shader compile, quad build) leaves the host's state as it found it" + ( left.empty() ? std::string() : " -- changed: " + left ) );
+
+		FFGLTextureStruct d = {}, s = {};
+		d.Width = s.Width = d.HardwareWidth = s.HardwareWidth = W;
+		d.Height = s.Height = d.HardwareHeight = s.HardwareHeight = H;
+		d.Handle                       = destTex;
+		s.Handle                       = srcTex;
+		FFGLTextureStruct* inputs[ 2 ] = { &d, &s };
+		ProcessOpenGLStruct process    = {};
+		process.numInputTextures       = 2;
+		process.inputTextures          = inputs;
+		process.HostFBO                = out.fbo;
+		before                         = dirty();
+		const FFResult drew            = plugin.ProcessOpenGL( &process );
+		left                           = before.Diff( HostState::Read() );
+		Check( drew == FF_SUCCESS && left.empty(), "a frame leaves the host's state as it found it" + ( left.empty() ? std::string() : " -- changed: " + left ) );
+
+		before = dirty();
+		plugin.DeInitGL();
+		left = before.Diff( HostState::Read() );
+		Check( left.empty(), "DeInitGL leaves the host's state as it found it" + ( left.empty() ? std::string() : " -- changed: " + left ) );
+		undirty();
+	}
+	glDeleteProgram( prog );
+	glDeleteVertexArrays( 1, &vao );
+	glDeleteBuffers( 1, &vbo );
+	glDeleteRenderbuffers( 1, &rb );
+	glDeleteTextures( 3, hostTex );
+	glDeleteTextures( 1, &destTex );
+	glDeleteTextures( 1, &srcTex );
+	out.Release();
+	other.Release();
+	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+}
+
+int runGLState()
+{
+	std::printf( "a host's own GL state, every piece the plugin touches, back after InitGL, a frame and DeInitGL\n\n" );
+	glStateCheck( kFaultNone );
+	const int leaked = failuresOf( [] { glStateCheck( kFaultLeaveBound ); } );
+	Negative( leaked > 0, fmt( "Src left bound on unit 1 fails %.0f assertion(s)", leaked ) );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --construct: the constructor takes microseconds and touches no disk, the
+// FIRST in the process included (fact 5 of the fleet sweep: Arena 7.29
+// deletes the SDK's prototype mid-instantiateGL if one is slow; a log folder
+// made by a shell took 3-8 ms). The log folder is made in the first InitGL,
+// and what was logged before it (SetHostInfo) is in the file. Run it as the
+// process's first act: it is.
+//---------------------------------------------------------------------------
+bool exists( const std::string& path )
+{
+	struct stat st;
+	return ::stat( path.c_str(), &st ) == 0;
+}
+
+int runConstruct()
+{
+	std::printf( "constructors: under 1 ms, the first included; no disk until InitGL\n\n" );
+	//A fresh folder that does not exist yet, under a parent with a quote and
+	//a space in its name: a shell would have to quote it.
+	char base[]         = "/tmp/smtest-construct.XXXXXX";
+	const char* tmp     = std::getenv( "TMPDIR" );
+	std::string pattern = std::string( tmp && *tmp ? tmp : "/tmp" ) + "/smtest-construct.XXXXXX";
+	std::vector< char > buffer( pattern.begin(), pattern.end() );
+	buffer.push_back( '\0' );
+	const char* made = ::mkdtemp( buffer.data() );
+	if( made == nullptr )
+		made = ::mkdtemp( base );
+	if( made == nullptr )
+	{
+		Check( false, "a scratch folder" );
+		return 1;
+	}
+	const std::string logDir = std::string( made ) + "/it's a log/scrim";
+	::setenv( "SCRIM_LOG_DIR", logDir.c_str(), 1 );
+
+	using Clock    = std::chrono::steady_clock;
+	const auto t0  = Clock::now();
+	Scrim* first   = new Scrim;
+	const double firstMs = std::chrono::duration< double, std::milli >( Clock::now() - t0 ).count();
+	double worstMs = 0.0;
+	for( int i = 0; i < 50; ++i )
+	{
+		const auto t = Clock::now();
+		Scrim* p     = new Scrim;
+		worstMs      = std::max( worstMs, std::chrono::duration< double, std::milli >( Clock::now() - t ).count() );
+		delete p;
+	}
+	Check( firstMs < 1.0, fmt( "the first constructor in the process takes %.3f ms (limit 1 ms)", firstMs ) );
+	Check( worstMs < 1.0, fmt( "50 more: the slowest takes %.3f ms (limit 1 ms)", worstMs ) );
+	first->SetHostInfo( "smtest", "0" );
+	Check( !exists( std::string( made ) + "/it's a log" ), "no log folder after constructing and SetHostInfo: the constructor touches no disk" );
+
+	CGLContextObj context = createContext();
+	if( context == nullptr )
+	{
+		Check( false, "an OpenGL context" );
+		return 1;
+	}
+	FFGLViewportStruct viewport = {};
+	viewport.width              = 64;
+	viewport.height             = 36;
+	const FFResult ini          = first->InitGL( &viewport );
+	bool hostLine               = false;
+	if( exists( logDir ) )
+	{
+		const std::string path = scrim::diag::logPath();
+		std::ifstream file( path );
+		std::string text( ( std::istreambuf_iterator< char >( file ) ), std::istreambuf_iterator< char >() );
+		hostLine = text.find( "host=smtest version=0" ) != std::string::npos && text.find( "GL vendor=" ) != std::string::npos;
+	}
+	Check( ini == FF_SUCCESS && exists( logDir ), "the first InitGL makes the log folder, a quote and a space in its path" );
+	Check( hostLine, "and the line SetHostInfo logged before it is in the log, ahead of InitGL's" );
+	first->DeInitGL();
+	delete first;
+	CGLSetCurrentContext( nullptr );
+	CGLDestroyContext( context );
 	return failures == 0 ? 0 : 1;
 }
 
@@ -1011,6 +1310,141 @@ int runSpill()
 }
 
 //---------------------------------------------------------------------------
+// --cost: the spill's work is bounded at every output size. A disc wider
+// than kCoarseRadiusPx output pixels is gathered from a coarse copy of the
+// projection's light (Model.h), so a pixel never sums more than 11 x 11
+// texels: at 3840 wide the controls' extreme asked 25 x 25 of the full grid.
+// The coarse gather must still put the spill where similar triangles do, as
+// bright, and as soft as the lens's circle of confusion, within --spill's own
+// tolerances; and its buffer is made once, not per frame.
+//---------------------------------------------------------------------------
+int tapSide( double gridRadius )
+{
+	return gridRadius < 1.0 / 64.0 ? 1 : 2 * ( static_cast< int >( std::ceil( gridRadius ) ) + 1 ) + 1;
+}
+
+void costBound( int fault )
+{
+	Scrim plugin;
+	Gauze g;
+	g.widthM   = 2.0;
+	g.spill    = 3.0;
+	g.audience = 16.0;
+	apply( plugin, g );
+	int worst = 0, worstWidth = 0;
+	for( const int w : { 320, 1280, 1920, 2560, 3840, 5600, 7680, 16384 } )
+	{
+		const Setup s = Plan( plugin.AskedForTest(), w, fault, 0.0 );
+		const int side = tapSide( s.gridRadius );
+		if( side > worst )
+			worst = side, worstWidth = w;
+	}
+	Check( worst <= 11, fmt( "at the controls' extreme (2 m, Spill 3), from 320 to 16384 wide, a pixel's gather spans at most %.0f x %.0f texels (at %.0f wide; limit 11 x 11)", worst, worst,
+	                         worstWidth ) );
+}
+
+/// The block of --spill, its edges and its plateau, with the coarse gather
+/// engaged (k 2 at 2560, k 3 at 3840).
+void coarseSpillCheck( int W, int H, int fault )
+{
+	const int cx = W / 2, cy = H / 2, wb = W / 16, hb = H / 8;
+	ImageF block = flatFieldF( W, H, 0, 0, 0, 1 );
+	for( int y = cy - hb; y < cy + hb; ++y )
+		for( int x = cx - wb; x < cx + wb; ++x )
+			for( int c = 0; c < 3; ++c )
+				block[ at4( W, x, y ) + static_cast< size_t >( c ) ] = 1.0f;
+	MixRig rig;
+	if( !rig.Init( W, H, true, fault ) )
+	{
+		Check( false, "the rig initialises" );
+		return;
+	}
+	rig.UploadSrc( block );
+	rig.UploadDest( flatFieldF( W, H, 1, 1, 1, 1 ) );
+	Gauze g;
+	g.drawMesh = false;
+	g.thread[ 0 ] = g.thread[ 1 ] = g.thread[ 2 ] = 0.0;
+	g.widthM = 2.0;
+	g.spill  = 3.0;
+	g.front  = 16.0;
+	double worstPos = 0.0, worstLevel = 0.0, worstBlur = 0.0;
+	bool found = true, blurOk = true;
+	int k = 0;
+	for( const double v : { 4.0, 16.0 } )
+	{
+		g.audience    = v;
+		const Gauze a = apply( rig.plugin, g );
+		rig.Render();
+		k                = rig.plugin.SetupForTest().coarse;
+		const ImageF out = rig.PixelsF();
+		const Profile p{ &out, W, cy };
+		const double M = 1.0 + a.spill, Mapp = apparentOf( a ), R = radiusOf( a, W );
+		const double plateau = a.open * a.open * a.opacity * a.front / ( M * M );
+		const double P0      = p.at( cx );
+		const double tolB    = 3.0 * ( kLinearBound + plateau * ( 2.0 * gathered( kCoarseRadiusPx ) + 10.0 + 4.0 * k * k ) * kFloatUlp );
+		worstLevel           = worse( worstLevel, std::fabs( P0 - plateau ) / tolB );
+		double xl = 0, xr = 0, sl = 0, sr = 0;
+		found = crossing( p, cx, true, 0.5 * P0, xl, sl ) && crossing( p, cx, false, 0.5 * P0, xr, sr ) && found;
+		const double wantL = cx - wb * Mapp, wantR = cx + wb * Mapp;
+		const double tolA  = 0.5 + 3.0 * 2.0 * kLinearBound / std::max( 1e-9, std::min( std::fabs( sl ), std::fabs( sr ) ) );
+		worstPos           = worse( worstPos, std::max( std::fabs( xl - wantL ), std::fabs( xr - wantR ) ) / tolA );
+		//The blur: the edge's slope gives the disc. The coarse grid's boxes
+		//widen it by at most a texel's half-diagonal, k / sqrt( 2 ), on top
+		//of --spill's own row-rule bound.
+		const double slope = sl / P0 * Mapp;
+		const double est   = 2.0 / ( kPi * slope );
+		const double gap   = 1.0 / Mapp;
+		const double fall  = 1.0 - 2.0 * ( R - std::sqrt( std::max( R * R - gap * gap, 0.0 ) ) ) / R;
+		const double hi    = ( rowRuleAreaMax( R / k ) / fall ) * ( 1.0 + k / std::sqrt( 2.0 ) / R );
+		const double noise = 3.0 * 2.0 * kLinearBound / std::fabs( sl ) + 64.0 * kFloatUlp;
+		blurOk             = blurOk && gap < R && est >= R * ( 1.0 - noise ) && est <= R * hi * ( 1.0 + noise );
+		worstBlur          = std::max( worstBlur, est / R );
+		if( !quiet )
+			std::printf( "     %dx%d v %4.1f: k %d, R %.3f px; crossings %.3f, %.3f (want %.3f, %.3f); plateau %.6f (want %.6f); disc from the slope %.4f px (bound [%.4f, %.4f])\n", W, H,
+			             a.audience, k, R, xl, xr, wantL, wantR, P0, plateau, est, R * ( 1.0 - noise ), hi * R * ( 1.0 + noise ) );
+	}
+	Check( k > 1, fmt( "%.0f wide at the controls' extreme gathers from the coarse light (k %.0f)", W, k ) );
+	Check( found && within( worstPos, 1.0 ), fmt( "size: the spill's edges at M_app times the block's, worst %.2f of --spill's tolerance (half a pixel plus noise)", worstPos ) );
+	Check( within( worstLevel, 1.0 ), fmt( "brightness: inside, phi^2 Op FL / (1 + k)^2, worst %.2f of tolerance (the sRGB budget, the gather's and the box's sums)", worstLevel ) );
+	Check( blurOk, fmt( "blur: the edge's slope gives a disc of at most %.4f R (within [1, the row rule x ( 1 + k / sqrt( 2 ) / R )] R, with the samples' noise)", worstBlur ) );
+}
+
+int runCost()
+{
+	std::printf( "the spill's work bounded at every size; the coarse gather where it engages still the spill\n\n" );
+	costBound( kFaultNone );
+	const int unbounded = failuresOf( [] { costBound( kFaultFineSpill ); } );
+	Negative( unbounded > 0, fmt( "the full grid at every size (0.1.0) fails %.0f assertion(s)", unbounded ) );
+	for( const auto& size : { std::pair< int, int >{ 2560, 1440 }, std::pair< int, int >{ 3840, 2160 } } )
+		coarseSpillCheck( size.first, size.second, kFaultNone );
+
+	//The buffer: made once over frames and new values at one size, again on
+	//a resize only.
+	MixRig rig;
+	if( !rig.Init( 1920, 1080 ) )
+		return 1;
+	rig.UploadDest( stageCard( 1920, 1080 ) );
+	rig.UploadSrc( projectionCard( 1920, 1080 ) );
+	Gauze g;
+	g.widthM = 2.0;
+	g.spill  = 3.0;
+	for( const double v : { 4.0, 8.0, 16.0 } )
+	{
+		g.audience = v;
+		apply( rig.plugin, g );
+		rig.Render();
+		rig.Render();
+	}
+	const int once = rig.plugin.CoarseAllocationsForTest();
+	rig.ResizeOutput( 1600, 900 );
+	rig.Render();
+	const int resized = rig.plugin.CoarseAllocationsForTest();
+	Check( once == 1 && resized == 2, fmt( "the coarse buffer is made once over 6 frames and 3 values (%.0f), and again after a resize (%.0f)", once, resized ) );
+	return failures == 0 ? 0 : 1;
+}
+
+
+//---------------------------------------------------------------------------
 // --moire: the weave against the projector's pixels.
 //---------------------------------------------------------------------------
 /// Harmonics m >= 2 of a bar pattern of frequency f, seen through a box w
@@ -1181,6 +1615,27 @@ void alphaCheck( int W, int H, int fault )
 				opaque += ( *img )[ i ] == 1.0f;
 		Check( srcPaint == 0 && destPaint == 0,
 		       std::string( sz.name ) + fmt( ": white under every transparent texel changes %.0f floats (Src) and %.0f (Dest) (tolerance 0 bits)", srcPaint, destPaint ) );
+		//The same with the white written into the premultiplied texture itself,
+		//where no premultiply removes it: a source that adds light hands a
+		//mixer exactly that. Resampled by the texture's own filter, it bleeds
+		//into the opaque texels beside it.
+		auto whiteUnder = []( const Image& straight ) {
+			ImageF raw = MixRig::premultiplied( toFloat( straight ) );
+			for( size_t i = 0; i < raw.size(); i += 4 )
+				if( raw[ i + 3 ] == 0.0f )
+					raw[ i + 0 ] = raw[ i + 1 ] = raw[ i + 2 ] = 1.0f;
+			return raw;
+		};
+		rig.UploadDest( stageCard( d.usedW, d.usedH, true, kBlack ) );
+		rig.UploadSrcRaw( whiteUnder( projectionCard( s.usedW, s.usedH, true, kBlack ) ) );
+		rig.Render();
+		const size_t srcRaw = differingFloats( base, rig.PixelsF() );
+		rig.UploadSrc( projectionCard( s.usedW, s.usedH, true, kBlack ) );
+		rig.UploadDestRaw( whiteUnder( stageCard( d.usedW, d.usedH, true, kBlack ) ) );
+		rig.Render();
+		const size_t destRaw = differingFloats( base, rig.PixelsF() );
+		Check( srcRaw == 0 && destRaw == 0,
+		       std::string( sz.name ) + fmt( ": white written raw into every transparent texel changes %.0f floats (Src) and %.0f (Dest) (tolerance 0 bits)", srcRaw, destRaw ) );
 		Check( opaque == 2 * static_cast< size_t >( W ) * H, std::string( sz.name ) + fmt( ": out.a is 1 at %.0f of %.0f pixels", opaque, 2.0 * W * H ) );
 		//The check can see colour: the same white on ~200 opaque texels shows.
 		Image shown = projectionCard( s.usedW, s.usedH, true, kBlack );
@@ -1233,14 +1688,32 @@ void alphaCheck( int W, int H, int fault )
 		for( size_t c = 0; c < 3; ++c )
 			worst = worse( worst, std::fabs( srgbToLinear( half[ i + c ] ) - 0.5 * srgbToLinear( full[ i + c ] ) ) );
 	const double tol = 3.0 * 1.5 * kLinearBound;
-	Check( within( worst, tol ), fmt( "half alpha is half the light, Src and Dest, in linear light (worst %.3g, tolerance %.3g: one budget and half another, x3)", worst, tol ) );
+	Check( within( worst, tol ),
+	       fmt( "half alpha is half the light, Src and Dest, handed over premultiplied as Arena does, in linear light (worst %.3g, tolerance %.3g: one budget and half another, x3)",
+	            worst, tol ) );
+
+	//A texel no premultiply makes -- white at alpha 0, as a source that adds
+	//light might hand over -- is no light, on either input.
+	g.opacity = 1.0;
+	g.front   = 1.0;
+	g.back    = 1.0;
+	apply( rig.plugin, g );
+	rig.UploadSrcRaw( flatFieldF( W, H, 0, 0, 0, 0 ) );
+	rig.UploadDestRaw( flatFieldF( W, H, 0, 0, 0, 0 ) );
+	rig.Render();
+	const ImageF clear = rig.PixelsF();
+	rig.UploadSrcRaw( flatFieldF( W, H, 1, 1, 1, 0 ) );
+	rig.UploadDestRaw( flatFieldF( W, H, 1, 1, 1, 0 ) );
+	rig.Render();
+	const size_t moved = differingFloats( clear, rig.PixelsF() );
+	Check( moved == 0, fmt( "white at alpha 0 handed over raw, on both inputs, changes %.0f floats (tolerance 0 bits)", moved ) );
 }
 
 int runAlpha()
 {
-	std::printf( "straight alpha on both inputs: colour under a transparent texel is no light; the output is opaque\n" );
-	atBothRasters( alphaCheck, { { kFaultStraight, "the colour not multiplied by its alpha" },
-	                             { kFaultHardwareBilinear, "a resized input through the texture's filter before premultiplying" },
+	std::printf( "premultiplied alpha on both inputs, as Arena hands a mixer: half alpha is half the light; a transparent texel is no light; the output is opaque\n" );
+	atBothRasters( alphaCheck, { { kFaultStraight, "the premultiplied input read as straight (0.1.0): its colour times alpha twice" },
+	                             { kFaultHardwareBilinear, "a resized input through the texture's own filter (white under its transparent texels bleeds)" },
 	                             { kFaultAlphaFromInput, "out.a from Dest" } } );
 	return failures == 0 ? 0 : 1;
 }
@@ -1787,7 +2260,11 @@ int runPipe( int width, int height, int srcWidth, int srcHeight, const std::stri
 {
 	signal( SIGPIPE, SIG_IGN );
 	MixRig rig;
-	if( !rig.Init( width, height, InputSpec::Exact( width, height ), InputSpec::Exact( srcWidth, srcHeight ), stats ) )
+	//Float input textures, premultiplied in float: the frames on the pipe are
+	//straight 8-bit, and an 8-bit premultiply would round a faint texel's
+	//colour away before the plugin divides it back out (clips.py's defaults
+	//were measured on the colour as the clip carries it).
+	if( !rig.Init( width, height, InputSpec::Exact( width, height, true ), InputSpec::Exact( srcWidth, srcHeight, true ), stats ) )
 		return 1;
 	if( !applySettings( rig.plugin, settings ) )
 		return 2;
@@ -1842,7 +2319,7 @@ int runPipe( int width, int height, int srcWidth, int srcHeight, const std::stri
 		}
 	}
 	else
-		rig.UploadSrc( generate( inputB, srcWidth, srcHeight ) );
+		rig.UploadSrc( toFloat( generate( inputB, srcWidth, srcHeight ) ) );
 
 	Image destIn( static_cast< size_t >( width ) * height * 4 ), destUp( destIn.size() );
 	Image srcIn( static_cast< size_t >( srcWidth ) * srcHeight * 4 ), srcUp( srcIn.size() );
@@ -1859,10 +2336,10 @@ int runPipe( int width, int height, int srcWidth, int srcHeight, const std::stri
 			if( !readFrame( srcFd, srcIn ) )
 				break;
 			flipRows( srcIn, srcUp, srcWidth, srcHeight );
-			rig.UploadSrc( srcUp );
+			rig.UploadSrc( toFloat( srcUp ) );
 		}
 		flipRows( destIn, destUp, width, height );
-		rig.UploadDest( destUp );
+		rig.UploadDest( toFloat( destUp ) );
 		for( const Automation& track : automation )
 			rig.plugin.SetFloatParameter( track.id, valueAt( track.track, index, track.ramps ) );
 		if( !rig.Render() )
@@ -1928,6 +2405,7 @@ void usage()
 		"                    on/off/true/false. Repeatable. Unparsable values are refused (exit 2).\n"
 		"  --list            every parameter, its kind, default and range\n"
 		"  --names --mixer --closed --unlit --superpose --spill --moire --alpha --state --mutation\n"
+		"  --glstate --construct --cost\n"
 		"                    the checks (see the top of tools/smtest/main.cpp)\n"
 		"  --settle-probe    a diagnostic: does the renderer move under one unchanged instance at\n"
 		"                    sizes it has not met (--frames N instances; SMTEST_SETTLE_BASE width)\n"
@@ -1962,7 +2440,7 @@ int main( int argc, char** argv )
 	bool wantList = false, wantBench = false, wantPipe = false, wantStats = false;
 	std::string scriptPath, srcPath, check;
 	std::vector< std::string > settings;
-	static const char* checks[] = { "--names", "--mixer", "--closed", "--unlit", "--superpose", "--spill", "--moire", "--alpha", "--state", "--mutation", "--settle-probe" };
+	static const char* checks[] = { "--names", "--mixer", "--closed", "--unlit", "--superpose", "--spill", "--moire", "--alpha", "--state", "--mutation", "--settle-probe", "--glstate", "--construct", "--cost" };
 
 	for( int i = 1; i < argc; ++i )
 	{
@@ -2040,6 +2518,9 @@ int main( int argc, char** argv )
 		return runList();
 	if( check == "--names" )
 		return runNames();
+	//Before any context or instance: it times the process's first constructor.
+	if( check == "--construct" )
+		return runConstruct();
 
 	CGLContextObj context = createContext();
 	if( context == nullptr )
@@ -2065,6 +2546,10 @@ int main( int argc, char** argv )
 		result = runAlpha();
 	else if( check == "--state" )
 		result = runState();
+	else if( check == "--glstate" )
+		result = runGLState();
+	else if( check == "--cost" )
+		result = runCost();
 	else if( check == "--mutation" )
 		result = runMutation();
 	else if( check == "--settle-probe" )

@@ -50,7 +50,11 @@ uniform float Wash;               //a steep white wash on the threads
 uniform float Back;               //the light on the scene behind
 uniform float SpillGain;          //phi x Opacity x Front Light / M^2
 uniform float InvApparent;        //1 / M_app: where on the projection the audience looks through
-uniform float Radius;             //the defocus disc's radius, projection pixels
+uniform float Radius;             //the defocus disc's radius, in texels of the grid it is gathered on
+uniform int Coarse;               //k: output pixels a side to a texel of that grid; 1 is the full grid
+uniform sampler2D CoarseLight;    //the projection's light, k x k pixels to a texel (Coarse > 1)
+uniform ivec2 CoarseSize;         //CoarseLight's size
+uniform int Pass;                 //0: the screen; 1: build CoarseLight
 uniform int DrawMesh;             //1: the weave per pixel; 0: its average, phi
 uniform ivec2 FreqHi;             //floor( 256 frac( f ) ), x and y
 uniform vec2 FreqLo;              //frac( f ) - FreqHi / 256
@@ -80,14 +84,27 @@ bool faulty( int bit )
 	return ( Fault & bit ) != 0;
 }
 
-//A texel's light: straight alpha in, so its colour (decoded, with Linear
-//Light) times its coverage. A transparent texel is no light, whatever colour
-//it carries.
+//A texel's light. Resolume hands a mixer PREMULTIPLIED inputs (measured on
+//SW Scrim in Arena 7.29.0), so the colour already carries its coverage: with
+//Linear Light off it is the light as it stands; with it on, the straight
+//colour (rgb / a) is decoded and weighted by the coverage again, which is
+//what a straight texel's decode( c ) a was. A transparent texel is no light,
+//whatever it carries; colour above its own alpha is not a premultiplied
+//texel's and is clamped to it.
 vec3 lightOf( vec4 t )
 {
-	vec3 c = clamp( t.rgb, 0.0, 1.0 );
-	c      = Linear != 0 ? decode( c ) : c;
-	return faulty( kFaultStraight ) ? c : c * clamp( t.a, 0.0, 1.0 );
+	float a = clamp( t.a, 0.0, 1.0 );
+	vec3 c  = min( clamp( t.rgb, 0.0, 1.0 ), vec3( a ) );
+	if( faulty( kFaultStraight ) )
+	{
+		//The input read as straight: its colour times its alpha twice.
+		c = clamp( t.rgb, 0.0, 1.0 );
+		c = Linear != 0 ? decode( c ) : c;
+		return c * a;
+	}
+	if( Linear == 0 )
+		return c;
+	return a > 0.0 ? decode( c / a ) * a : vec3( 0.0 );
 }
 
 //One input's light at integer texel q, clamped into its used area.
@@ -99,7 +116,7 @@ vec3 texelLight( sampler2D s, ivec2 q, ivec2 size, ivec2 hardware )
 
 //An input's light at output pixel p, the input stretched over the frame:
 //fetched where its size is the output's, otherwise a bilinear by hand of
-//premultiplied light, so colour under a transparent texel never bleeds.
+//each texel's light, so colour under a transparent texel never bleeds.
 vec3 lightAt( sampler2D s, ivec2 p, ivec2 size, ivec2 hardware )
 {
 	if( size == OutSize )
@@ -127,16 +144,31 @@ vec3 projectionAt( ivec2 q )
 	return lightAt( Projection, q, ProjectionSize, ProjectionHardware );
 }
 
+//One texel of the grid the disc is gathered on: the projection's own pixel,
+//or with Coarse > 1 a texel of CoarseLight, the mean of k x k of them. Off
+//the frame the projector sends nothing.
+vec3 gridAt( ivec2 q )
+{
+	if( Coarse <= 1 )
+		return projectionAt( q );
+	if( min( q.x, q.y ) < 0 || any( greaterThanEqual( q, CoarseSize ) ) )
+		return vec3( 0.0 );
+	return texelFetch( CoarseLight, q, 0 ).rgb;
+}
+
 //The spill: the projection's light integrated over the defocus disc of
 //radius Radius around c, in its own frame. Rows of texels at the midpoint of
 //their overlap with the disc; along each row the chord integrated over the
 //texels exactly, each texel a box. Coordinates relative to the centre's
-//texel, so they stay small at 4K.
+//texel, so they stay small at 4K. With Coarse > 1 the texels are
+//CoarseLight's, and c and Radius are in them: at most 4 + 1 texels each way.
 vec3 spillAt( vec2 c )
 {
+	if( Coarse > 1 )
+		c = c / float( Coarse );
 	ivec2 base = ivec2( floor( c ) );
 	if( Radius < kPointRadius )
-		return projectionAt( base );
+		return gridAt( base );
 	vec2 o      = c - floor( c );
 	int r       = int( ceil( Radius ) ) + 1;
 	vec3 sum    = vec3( 0.0 );
@@ -157,7 +189,7 @@ vec3 spillAt( vec2 c )
 			if( x1 <= x0 )
 				continue;
 			float w = ( x1 - x0 ) * height;
-			sum += projectionAt( base + ivec2( i, j ) ) * w;
+			sum += gridAt( base + ivec2( i, j ) ) * w;
 			total += w;
 		}
 	}
@@ -190,6 +222,19 @@ float openOver( float phase, float f, float w, float phiA )
 void main()
 {
 	ivec2 p = ivec2( floor( gl_FragCoord.xy ) );
+
+	//The coarse pass: each texel the mean light of its k x k output pixels,
+	//those off the frame dark -- the box sum of the projection, so a disc
+	//gathered from it carries the same light.
+	if( Pass == 1 )
+	{
+		vec3 sum = vec3( 0.0 );
+		for( int j = 0; j < Coarse; ++j )
+			for( int i = 0; i < Coarse; ++i )
+				sum += projectionAt( p * Coarse + ivec2( i, j ) );
+		fragColor = vec4( sum / float( Coarse * Coarse ), 1.0 );
+		return;
+	}
 
 	//The holes' share: of the whole pixel, which is what the audience sees
 	//through, and of the projector's mirror, which is where its light falls.

@@ -37,6 +37,25 @@ struct SavedGLState
 	GLint arrayBuffer;
 	GLint activeTexture;
 	GLboolean colourMask[ 4 ];
+	//What the old guard left out (fact 4 of the fleet sweep): a host's own
+	//program, the textures it keeps on the units we bind, its draw and read
+	//framebuffers, its renderbuffer, its pixel pack/unpack state, its blend
+	//equation and its element buffer. Each was set to 0 (or left as ours)
+	//on the way out instead of put back.
+	static constexpr int kUnits = 3;///< the units this plugin binds: 0, 1 and 2
+	GLint program;
+	GLint texture2D[ kUnits ];
+	GLint drawFramebuffer;
+	GLint readFramebuffer;
+	GLint renderbuffer;
+	GLint packAlignment;
+	GLint unpackAlignment;
+	GLint packRowLength;
+	GLint unpackRowLength;
+	GLint pixelPackBuffer;
+	GLint pixelUnpackBuffer;
+	GLint blendEquationRGB;
+	GLint blendEquationAlpha;
 
 	void Capture()
 	{
@@ -66,6 +85,24 @@ struct SavedGLState
 		//Kept from haze, whose count pass turns colour writes off. Scrim's
 		//passes never touch the mask; restoring it costs nothing.
 		glGetBooleanv( GL_COLOR_WRITEMASK, colourMask );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
+		for( int unit = 0; unit < kUnits; ++unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &texture2D[ unit ] );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+		glGetIntegerv( GL_RENDERBUFFER_BINDING, &renderbuffer );
+		glGetIntegerv( GL_PACK_ALIGNMENT, &packAlignment );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &unpackAlignment );
+		glGetIntegerv( GL_PACK_ROW_LENGTH, &packRowLength );
+		glGetIntegerv( GL_UNPACK_ROW_LENGTH, &unpackRowLength );
+		glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &pixelPackBuffer );
+		glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &pixelUnpackBuffer );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &blendEquationRGB );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &blendEquationAlpha );
 	}
 
 	void Restore() const
@@ -87,11 +124,28 @@ struct SavedGLState
 			glEnable( GL_PROGRAM_POINT_SIZE );
 		else
 			glDisable( GL_PROGRAM_POINT_SIZE );
+		glBlendEquationSeparate( static_cast< GLenum >( blendEquationRGB ), static_cast< GLenum >( blendEquationAlpha ) );
 		//Put back the host's, not 0: a host that keeps a vertex array bound
-		//across plugin calls would otherwise find it gone.
+		//across plugin calls would otherwise find it gone. The VAO first, so
+		//the array buffer below lands in the host's vertex array state.
 		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
 		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
+		glUseProgram( static_cast< GLuint >( program ) );
+		for( int unit = kUnits - 1; unit >= 0; --unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( texture2D[ unit ] ) );
+		}
 		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFramebuffer ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFramebuffer ) );
+		glBindRenderbuffer( GL_RENDERBUFFER, static_cast< GLuint >( renderbuffer ) );
+		glPixelStorei( GL_PACK_ALIGNMENT, packAlignment );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, unpackAlignment );
+		glPixelStorei( GL_PACK_ROW_LENGTH, packRowLength );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, unpackRowLength );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, static_cast< GLuint >( pixelPackBuffer ) );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, static_cast< GLuint >( pixelUnpackBuffer ) );
 		glColorMask( colourMask[ 0 ], colourMask[ 1 ], colourMask[ 2 ], colourMask[ 3 ] );
 	}
 };

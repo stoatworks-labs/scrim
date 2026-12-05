@@ -45,7 +45,7 @@ FIELDS = ([("linear", "i")]
           + [("drawMesh", "i"), ("widthM", "d")]
           + [(n, "d") for n in ("reflect[0]", "reflect[1]", "reflect[2]", "frontGain", "back(setup)", "wash(setup)",
                                 "spillGain", "magnification", "apparent", "invApparent", "radiusPx")]
-          + [("radiusCapped", "i")]
+          + [("radiusCapped", "i"), ("coarse", "i"), ("gridRadius", "d")]
           + [(n, "d") for n in ("pitchPx", "freq[0]", "freq[1]")]
           + [("freqHi[0]", "i"), ("freqHi[1]", "i")]
           + [(n, "d") for n in ("freqLo[0]", "freqLo[1]", "openAxis[0]", "openAxis[1]", "aperture")])

@@ -38,13 +38,14 @@ enum Fault : int
 	kFaultBlurOnSet        = 1 << 7, ///< the defocus disc at its size on the set, A s / T -- --spill
 	kFaultBoxAperture      = 1 << 8, ///< the reflected light over the whole pixel: the fill factor ignored -- --moire
 	kFaultSquareCell       = 1 << 9, ///< the cell as tall as it is wide -- --moire
-	kFaultStraight         = 1 << 10,///< shader: the colour not multiplied by its alpha -- --alpha
-	kFaultHardwareBilinear = 1 << 11,///< shader: a resized input through the host's filter before premultiplying -- --alpha
+	kFaultStraight         = 1 << 10,///< shader: the premultiplied input read as straight, its colour times alpha twice (0.1.0) -- --alpha
+	kFaultHardwareBilinear = 1 << 11,///< shader: a resized input through the host's filter -- --alpha, --mixer
 	kFaultAlphaFromInput   = 1 << 12,///< shader: out.a from Dest -- --alpha
 	kFaultLeaveBound       = 1 << 13,///< a texture left bound on unit 1 -- --mixer
 	kFaultPadded           = 1 << 14,///< shader: an input read over its hardware size -- --mixer
 	kFaultStaleSize        = 1 << 15,///< the first frame's output width kept: state across frames -- --state
 	kFaultClock            = 1 << 16,///< the weave breathes with the host's clock -- --state
+	kFaultFineSpill        = 1 << 17,///< the spill's disc always on the full-resolution grid: the unbounded cost, as 0.1.0 -- --cost
 };
 
 /// The lens's entrance pupil, mm: a Panasonic PT-RZ120's standard zoom at its
@@ -56,6 +57,17 @@ inline constexpr double kPupilMm = 25.6 / 1.7;
 /// extreme (Gauze Width 2 m, Spill Distance 3) the disc is 5.4 texels at
 /// 1920 wide and 10.8 at 3840; the cap is reached only past 5600 wide.
 inline constexpr double kMaxRadiusPx = 16.0;
+
+/// The spill's work, bounded: a disc wider than this many output pixels is
+/// gathered from a COARSE copy of the projection's light, k x k output pixels
+/// to a texel (k = ceil( radius / this )), so the gather never spans more
+/// than this radius in texels -- at most ( 2 ( 4 + 1 ) + 1 )^2 = 121 taps a
+/// pixel, at any output size. Without it the gather grew with the square of
+/// the output's width: 625 taps a pixel at 3840 wide at the controls'
+/// extreme, about 27 s a frame at 1920 on Apple's software renderer
+/// (AGENTS.md, "The spill's cost"). Every disc the checks at 1280 x 720 meet
+/// (3.6 px at most) stays on the full grid, and so is unchanged.
+inline constexpr double kCoarseRadiusPx = 4.0;
 
 /// Below this the disc is a point: the texel under its centre.
 inline constexpr double kPointRadiusPx = 1.0 / 64.0;
@@ -97,6 +109,8 @@ struct Setup
 	double invApparent   = 1;///< what the shader maps by: 1 / M_app
 	double radiusPx      = 0;///< the defocus disc's radius, output pixels of the projection's frame
 	bool radiusCapped    = false;
+	int coarse           = 1;///< k: output pixels a side to one texel of the grid the disc is gathered on
+	double gridRadius    = 0;///< the disc's radius in that grid's texels: radiusPx / coarse
 	double pitchPx       = 0;///< the cell's width, output pixels
 	double freq[ 2 ]     = {};///< the weave, cycles per pixel, x and y
 	int freqHi[ 2 ]      = {};///< floor( 256 frac( f ) ): the phase's exact part

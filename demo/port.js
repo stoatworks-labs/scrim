@@ -112,11 +112,13 @@ export const Fault = {
   kFaultPadded: 1 << 14,
   kFaultStaleSize: 1 << 15,
   kFaultClock: 1 << 16,
+  kFaultFineSpill: 1 << 17,
 };
 
 /** The lens's entrance pupil, mm: a PT-RZ120's standard zoom, wide end. */
 export const kPupilMm = 25.6 / 1.7;
 export const kMaxRadiusPx = 16.0;
+export const kCoarseRadiusPx = 4.0;
 export const kPointRadiusPx = 1.0 / 64.0;
 export const kMaxSize = 16384;
 
@@ -158,6 +160,8 @@ export function Plan(asked, width, fault = 0, seconds = 0.0) {
     invApparent: 1,
     radiusPx: 0,
     radiusCapped: false,
+    coarse: 1,
+    gridRadius: 0,
     pitchPx: 0,
     freq: [0, 0],
     freqHi: [0, 0],
@@ -194,6 +198,9 @@ export function Plan(asked, width, fault = 0, seconds = 0.0) {
   const radius = radiusM / widthM * width;
   s.radiusCapped = radius > kMaxRadiusPx;
   s.radiusPx = Math.min(radius, kMaxRadiusPx);
+  // The gather's work, bounded (kCoarseRadiusPx).
+  s.coarse = (s.radiusPx > kCoarseRadiusPx && !(fault & Fault.kFaultFineSpill)) ? Math.ceil(s.radiusPx / kCoarseRadiusPx) : 1;
+  s.gridRadius = s.radiusPx / s.coarse;
 
   // The weave: a cell Mesh wide and Mesh / 2 tall, threads t wide both ways.
   let mesh = Math.max(asked.meshMm, 1e-6);
@@ -219,10 +226,10 @@ export function Plan(asked, width, fault = 0, seconds = 0.0) {
 
 /** Scrim::ParamID, up to the About block (which the page does not have). */
 export const PT = {
-  LINEAR_LIGHT: 0,
-  OPACITY: 1,
-  FRONT_LIGHT: 2,
-  PIXEL_FILL: 3,
+  OPACITY: 0,
+  FRONT_LIGHT: 1,
+  PIXEL_FILL: 2,
+  LINEAR_LIGHT: 3,
   BACK_LIGHT: 4,
   WASH: 5,
   SPILL_DISTANCE: 6,
@@ -260,10 +267,10 @@ export function ScrimDefaults() {
 
 /** The constructor's declaration, in index order: name, FF type, group. */
 export const SCRIM_TABLE = [
-  [PT.LINEAR_LIGHT, 'Linear Light', 'boolean', 'Light'],
   [PT.OPACITY, 'Opacity', 'standard', 'Projector'],
   [PT.FRONT_LIGHT, 'Front Light', 'standard', 'Projector'],
   [PT.PIXEL_FILL, 'Pixel Fill', 'standard', 'Projector'],
+  [PT.LINEAR_LIGHT, 'Linear Light', 'boolean', 'Light'],
   [PT.BACK_LIGHT, 'Back Light', 'standard', 'Stage'],
   [PT.WASH, 'Wash', 'standard', 'Stage'],
   [PT.SPILL_DISTANCE, 'Spill Distance', 'standard', 'Stage'],
@@ -328,6 +335,56 @@ export class ScrimInstance {
     // The plugin's float params[]: a Float32Array rounds as the host's float does.
     this.params = ScrimDefaults();
     this.lastSetup = null;
+    // The coarse light (Scrim::EnsureCoarse): RGBA32F, which WebGL2 renders
+    // to only with EXT_color_buffer_float; without it, the full grid, as the
+    // plugin does when its buffer will not complete.
+    this.coarseTexture = null;
+    this.coarseFramebuffer = null;
+    this.coarseWidth = 0;
+    this.coarseHeight = 0;
+    this.coarseRefused = '';
+  }
+
+  /** Scrim::EnsureCoarse. */
+  EnsureCoarse(width, height) {
+    const gl = this.gl;
+    if (this.coarseTexture && this.coarseWidth === width && this.coarseHeight === height) return true;
+    if (this.coarseRefused === `${width}x${height}`) return false;
+    this.ReleaseCoarse();
+    if (!gl.getExtension('EXT_color_buffer_float')) {
+      this.coarseRefused = `${width}x${height}`;
+      return false;
+    }
+    this.coarseTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.coarseTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.coarseFramebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.coarseFramebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.coarseTexture, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    if (!complete) {
+      this.ReleaseCoarse();
+      this.coarseRefused = `${width}x${height}`;
+      return false;
+    }
+    this.coarseWidth = width;
+    this.coarseHeight = height;
+    return true;
+  }
+
+  /** Scrim::ReleaseCoarse. */
+  ReleaseCoarse() {
+    const gl = this.gl;
+    if (this.coarseFramebuffer) gl.deleteFramebuffer(this.coarseFramebuffer);
+    if (this.coarseTexture) gl.deleteTexture(this.coarseTexture);
+    this.coarseFramebuffer = null;
+    this.coarseTexture = null;
+    this.coarseWidth = 0;
+    this.coarseHeight = 0;
   }
 
   /** The About block's indices are not here: a web page has links of its own. */
@@ -379,12 +436,18 @@ export class ScrimInstance {
 
     gl.disable(gl.BLEND);
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, host);
+    const coarse = s.coarse > 1 && s.spillGain > 0.0
+      && this.EnsureCoarse(Math.trunc((outW + s.coarse - 1) / s.coarse), Math.trunc((outH + s.coarse - 1) / s.coarse));
+    const k = coarse ? s.coarse : 1;
+
     screen.use();
     bindUnit(gl, 0, dest.texture);
     bindUnit(gl, 1, src.texture);
     screen.setSampler('Stage', 0);
     screen.setSampler('Projection', 1);
+    screen.setSampler('CoarseLight', 0);
+    screen.setInt('Coarse', k);
+    setIvec2(screen, 'CoarseSize', this.coarseWidth, this.coarseHeight);
 
     setIvec2(screen, 'OutSize', outW, outH);
     setIvec2(screen, 'StageSize', dest.width, dest.height);
@@ -399,7 +462,7 @@ export class ScrimInstance {
     screen.set('Back', s.back);
     screen.set('SpillGain', s.spillGain);
     screen.set('InvApparent', s.invApparent);
-    screen.set('Radius', s.radiusPx);
+    screen.set('Radius', coarse ? s.gridRadius : s.radiusPx);
     screen.setInt('DrawMesh', s.asked.drawMesh ? 1 : 0);
     setIvec2(screen, 'FreqHi', s.freqHi[0], s.freqHi[1]);
     screen.set('FreqLo', s.freqLo[0], s.freqLo[1]);
@@ -408,10 +471,23 @@ export class ScrimInstance {
     screen.set('Aperture', s.aperture);
     screen.setInt('Fault', 0);
 
+    if (coarse) {
+      // The coarse light first; bound to unit 2 only after it is written.
+      const viewport = gl.getParameter(gl.VIEWPORT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.coarseFramebuffer);
+      gl.viewport(0, 0, this.coarseWidth, this.coarseHeight);
+      screen.setInt('Pass', 1);
+      this.quad.draw();
+      bindUnit(gl, 2, this.coarseTexture);
+      screen.setSampler('CoarseLight', 2);
+      gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, host);
+    screen.setInt('Pass', 0);
     this.quad.draw();
 
-    // Leave nothing bound.
-    unbindTextureUnits(gl, 2);
+    // Leave nothing bound (the page has no host state to put back).
+    unbindTextureUnits(gl, 3);
     gl.useProgram(null);
     return true;
   }

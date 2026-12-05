@@ -18,7 +18,11 @@
 #                 no warning in this repo's own code
 #   checks        the plugin's claims, measured at TWO rasters (1280x720 and
 #                 320x180), each with negative controls built into the real
-#                 plugin, and one character of the shipped GLSL mutated
+#                 plugin, and one character of the shipped GLSL mutated; the
+#                 first constructor's time and its disk (--construct), a
+#                 host's own GL state back after InitGL, a frame and DeInitGL
+#                 (--glstate), the spill's gather bounded at every size
+#                 (--cost)
 #   software      the same checks, both rasters, on Apple's software
 #                 renderer, which is what a GPU-less machine gets: a check
 #                 calibrated on this Mac's GPU fails here before it fails
@@ -180,7 +184,7 @@ step "checks (this Mac's GPU, 1280x720 and 320x180)"
 # Every claim the README makes. Each GL check runs at both rasters itself and
 # carries its own negative controls; --names needs no GL. A check that
 # printed no assertion at all is a failure, whatever its exit code.
-CHECKS="names mixer closed unlit superpose spill moire alpha state mutation"
+CHECKS="names construct glstate mixer closed unlit superpose spill moire alpha state cost mutation"
 negatives=0
 for check in $CHECKS; do
 	status=0
@@ -206,6 +210,9 @@ step "software renderer (both rasters)"
 # there for that (0 bits on the GPU); no check compares bits across processes.
 for check in $CHECKS; do
 	[ "$check" = names ] && continue
+	# --construct times constructors and touches the disk; the renderer is
+	# not in it.
+	[ "$check" = construct ] && continue
 	status=0
 	out=$( SMTEST_RENDERER=software limit 1800 "$SMTEST" --$check 2>&1 ) || status=$?
 	n=$( printf '%s\n' "$out" | command grep -c '^  ok' )
@@ -392,12 +399,13 @@ else
 	case "$probe" in *"type:        mixer"*) pass "a host reads the type mixer" ;; *) fail "wrong plugin type (want mixer) -- the 8th argument of CFFGLPluginInfo" ;; esac
 	case "$probe" in *"inputs:      2..2"*) pass "a host is told 2..2 inputs" ;; *) fail "wrong input count (want 2..2) -- SetMinInputs/SetMaxInputs are separate from the type" ;; esac
 	case "$probe" in *"set-time:    no"*) pass "a host is told the plugin takes no clock" ;; *) fail "the plugin asks for the host's clock (want set-time: no)" ;; esac
-	# Arena does not expose a mixer's parameter 0 (genlock, wipe, relay,
-	# lenticular, pepper), so index 0 is a control whose default is right for
-	# ever: Linear Light, on.
+	# Arena does not show a mixer's parameter 0 (genlock, wipe, relay,
+	# lenticular, pepper) and does not drive it; it drives the control NAMED
+	# Opacity wherever it sits. So index 0 is Opacity: no real control hides
+	# there.
 	case "$probe" in
-		*"[ 0] Linear Light     type=0   default=1 "*) pass "parameter 0, which Arena hides, is Linear Light, a boolean, on" ;;
-		*) fail "parameter 0 is not Linear Light (boolean, on) -- Arena hides a mixer's first parameter" ;;
+		*"[ 0] Opacity          type=10"*) pass "parameter 0, which Arena hides, is Opacity (driven by name from the layer fader)" ;;
+		*) fail "parameter 0 is not Opacity -- Arena hides a mixer's first parameter, and a real control there is unreachable" ;;
 	esac
 	# Arena binds a mixer parameter named Opacity to the layer's fader.
 	case "$probe" in

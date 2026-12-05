@@ -28,8 +28,10 @@
     there was measured, and several things the SDK's headers imply are not
     true.
 
-    No state from one frame to the next, and no buffers: one pass into the
-    host's framebuffer. Nothing moves with time.
+    No state from one frame to the next: one pass into the host's
+    framebuffer, and with a defocus disc wider than kCoarseRadiusPx output
+    pixels a pass before it into a coarse copy of the projection's light, made
+    afresh each frame. Nothing moves with time.
 */
 class Scrim : public CFFGLPlugin
 {
@@ -69,6 +71,12 @@ public:
 		return lastSetup;
 	}
 
+	/// How many times the coarse light texture has been allocated.
+	int CoarseAllocationsForTest() const
+	{
+		return coarseAllocations;
+	}
+
 	/// What the parameters ask for, in physical units, through Controls.
 	scrim::Asked AskedForTest() const
 	{
@@ -93,22 +101,22 @@ public:
 
 	/// In the order the host shows them.
 	///
-	/// **Index 0 is sacrificial.** Resolume Arena 7.27.1 does not expose a
-	/// mixer's FIRST parameter at all -- measured on genlock, wipe, relay,
-	/// lenticular and pepper: it is absent from Arena's mixer panel and REST
-	/// JSON, so it is stuck at its default. Whatever sits here must be a
-	/// control whose default is right if nobody can ever reach it: Linear
-	/// Light, on, which is how light adds. Arena, not the harness, must
-	/// confirm which parameter it hides.
+	/// **Index 0 is hidden, and it is Opacity.** Resolume Arena does not show
+	/// a mixer's FIRST parameter in its panel or REST (measured on genlock,
+	/// wipe, relay, lenticular and pepper) and does not drive it either; it
+	/// drives the control NAMED Opacity from the layer's fader and from
+	/// transitions wherever that control sits (wipe, Arena 7.29, 11-29). So
+	/// Opacity is the one control that loses nothing by sitting here. Linear
+	/// Light sat here until 0.1.x, where nobody could ever turn it off.
 	enum ParamID : FFUInt32
 	{
-		//Light
-		PT_LINEAR_LIGHT,
-
 		//Projector
 		PT_OPACITY,///< the projector's level: Arena binds it to the LAYER's fader
 		PT_FRONT_LIGHT,
 		PT_PIXEL_FILL,
+
+		//Light
+		PT_LINEAR_LIGHT,
 
 		//Stage
 		PT_BACK_LIGHT,
@@ -135,6 +143,20 @@ private:
 
 	ffglex::FFGLShader screenShader;
 	ffglex::FFGLScreenQuad quad;
+
+	/// The coarse copy of the projection's light the spill's disc is
+	/// gathered from when it is wider than kCoarseRadiusPx (Model.h). Made
+	/// only when needed, and again only when its size changes.
+	GLuint coarseTexture     = 0;
+	GLuint coarseFramebuffer = 0;
+	int coarseWidth          = 0;
+	int coarseHeight         = 0;
+	int coarseRefusedWidth   = 0;///< a size the GL would not make a buffer of: not asked again
+	int coarseRefusedHeight  = 0;
+	bool EnsureCoarse( int width, int height );
+	void ReleaseCoarse();
+	/// How many times the coarse texture was (re)allocated: for the harness.
+	int coarseAllocations = 0;
 
 	scrim::Setup lastSetup;
 

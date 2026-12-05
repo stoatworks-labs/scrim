@@ -98,18 +98,19 @@ Scrim::Scrim()
 	// Declaration. Every ranged parameter is a plain 0..1 float, with the
 	// conversions in Controls.cpp.
 	//---------------------------------------------------------------------
-	//FIRST, deliberately: Resolume Arena does not expose a mixer's parameter
-	//0 (measured on genlock, wipe, relay, lenticular and pepper), so it holds
-	//a control whose default is right if it can never be changed.
-	SetParamInfo( PT_LINEAR_LIGHT, "Linear Light", FF_TYPE_BOOLEAN, true );
-
-	//Named Opacity, and the name is load-bearing: Resolume binds a mixer
-	//parameter called Opacity to the LAYER's opacity fader, and a layer
-	//transition ramps it (measured on genlock, wipe and relay in Arena
-	//7.27.1). So the projection layer's fader is the projector's level.
+	//FIRST, deliberately: Resolume Arena hides a mixer's parameter 0 from
+	//its panel and REST (genlock, wipe, relay, lenticular, pepper) and does
+	//not drive it, so it holds the one control nobody needs to reach by
+	//hand. Named Opacity, and the name is load-bearing: Resolume binds a
+	//mixer parameter called Opacity to the LAYER's opacity fader wherever it
+	//sits, and a layer transition ramps it (genlock, wipe and relay in Arena
+	//7.27.1; wipe at index 0 in 7.29). So the projection layer's fader is
+	//the projector's level.
 	SetParamInfof( PT_OPACITY, "Opacity", FF_TYPE_STANDARD );
 	SetParamInfof( PT_FRONT_LIGHT, "Front Light", FF_TYPE_STANDARD );
 	SetParamInfof( PT_PIXEL_FILL, "Pixel Fill", FF_TYPE_STANDARD );
+
+	SetParamInfo( PT_LINEAR_LIGHT, "Linear Light", FF_TYPE_BOOLEAN, true );
 
 	SetParamInfof( PT_BACK_LIGHT, "Back Light", FF_TYPE_STANDARD );
 	SetParamInfof( PT_WASH, "Wash", FF_TYPE_STANDARD );
@@ -127,9 +128,9 @@ Scrim::Scrim()
 	SetParamInfof( PT_GAUZE_WIDTH, "Gauze Width", FF_TYPE_STANDARD );
 
 	// Groups, the way Resolume shows them: each group one contiguous run.
-	SetParamGroup( PT_LINEAR_LIGHT, "Light" );
 	for( FFUInt32 i = PT_OPACITY; i <= PT_PIXEL_FILL; ++i )
 		SetParamGroup( i, "Projector" );
+	SetParamGroup( PT_LINEAR_LIGHT, "Light" );
 	for( FFUInt32 i = PT_BACK_LIGHT; i <= PT_AUDIENCE; ++i )
 		SetParamGroup( i, "Stage" );
 	for( FFUInt32 i = PT_OPEN_AREA; i <= PT_GAUZE_WIDTH; ++i )
@@ -148,13 +149,22 @@ Scrim::Scrim()
 
 	FFGLLog::LogToHost( "Created Scrim mixer" );
 
-	diag::init();
+	//No diag::init() here: the log folder is made in the first InitGL. A
+	//constructor must take microseconds and touch no disk (fact 5 of the
+	//fleet sweep: Arena deletes the SDK's prototype mid-instantiateGL if one
+	//is slow). Lines logged before that are held in memory (Diag.cpp).
 	instance = ++gInstances;
 }
 
 //---------------------------------------------------------------------------
 FFResult Scrim::InitGL( const FFGLViewportStruct* vp )
 {
+	//The log folder, made once, here rather than in the constructor.
+	diag::init();
+	//Compiling the shader and building the quad through ffglex leave the
+	//program, the vertex array and the array buffer at 0: the host's go back.
+	ScopedGLState state;
+
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer=" + glStringOrUnknown( GL_RENDERER )
 	            + " version=" + glStringOrUnknown( GL_VERSION ) );
 
@@ -290,52 +300,125 @@ FFResult Scrim::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		loggedCap = true;
 	}
 
-	//Everything below changes GL state; all of it goes back on the way out.
-	ScopedGLState state;
-	glDisable( GL_BLEND );
+	{
+		//Everything below changes GL state; all of it goes back on the way out:
+		//the host's program, its textures on units 0, 1 and 2, its framebuffers.
+		ScopedGLState state;
+		glDisable( GL_BLEND );
 
-	glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
-	glUseProgram( screenShader.GetGLID() );
-	bindUnit( 0, dest.Handle );
-	bindUnit( 1, src.Handle );
-	screenShader.Set( "Stage", 0 );
-	screenShader.Set( "Projection", 1 );
+		const bool coarse = s.coarse > 1 && s.spillGain > 0.0 && EnsureCoarse( ( outW + s.coarse - 1 ) / s.coarse, ( outH + s.coarse - 1 ) / s.coarse );
+		const int k       = coarse ? s.coarse : 1;
 
-	glUniform2i( screenShader.FindUniform( "OutSize" ), outW, outH );
-	glUniform2i( screenShader.FindUniform( "StageSize" ), static_cast< GLint >( dest.Width ), static_cast< GLint >( dest.Height ) );
-	glUniform2i( screenShader.FindUniform( "ProjectionSize" ), static_cast< GLint >( src.Width ), static_cast< GLint >( src.Height ) );
-	glUniform2i( screenShader.FindUniform( "StageHardware" ), static_cast< GLint >( dest.HardwareWidth ),
-	             static_cast< GLint >( dest.HardwareHeight ) );
-	glUniform2i( screenShader.FindUniform( "ProjectionHardware" ), static_cast< GLint >( src.HardwareWidth ),
-	             static_cast< GLint >( src.HardwareHeight ) );
-	screenShader.Set( "Linear", s.asked.linear ? 1 : 0 );
-	screenShader.Set( "Reflect", static_cast< float >( s.reflect[ 0 ] ), static_cast< float >( s.reflect[ 1 ] ),
-	                  static_cast< float >( s.reflect[ 2 ] ) );
-	screenShader.Set( "Open", static_cast< float >( s.asked.open ) );
-	screenShader.Set( "Front", static_cast< float >( s.frontGain ) );
-	screenShader.Set( "Wash", static_cast< float >( s.wash ) );
-	screenShader.Set( "Back", static_cast< float >( s.back ) );
-	screenShader.Set( "SpillGain", static_cast< float >( s.spillGain ) );
-	screenShader.Set( "InvApparent", static_cast< float >( s.invApparent ) );
-	screenShader.Set( "Radius", static_cast< float >( s.radiusPx ) );
-	screenShader.Set( "DrawMesh", s.asked.drawMesh ? 1 : 0 );
-	glUniform2i( screenShader.FindUniform( "FreqHi" ), s.freqHi[ 0 ], s.freqHi[ 1 ] );
-	screenShader.Set( "FreqLo", static_cast< float >( s.freqLo[ 0 ] ), static_cast< float >( s.freqLo[ 1 ] ) );
-	screenShader.Set( "Freq", static_cast< float >( s.freq[ 0 ] ), static_cast< float >( s.freq[ 1 ] ) );
-	screenShader.Set( "OpenAxis", static_cast< float >( s.openAxis[ 0 ] ), static_cast< float >( s.openAxis[ 1 ] ) );
-	screenShader.Set( "Aperture", static_cast< float >( s.aperture ) );
-	screenShader.Set( "Fault", fault );
+		glUseProgram( screenShader.GetGLID() );
+		bindUnit( 0, dest.Handle );
+		bindUnit( 1, src.Handle );
+		screenShader.Set( "Stage", 0 );
+		screenShader.Set( "Projection", 1 );
+		//Unread unless the coarse light is in use; pointed at unit 0 until
+		//then, because a sampler on an empty unit is a driver warning.
+		screenShader.Set( "CoarseLight", 0 );
+		screenShader.Set( "Coarse", k );
+		glUniform2i( screenShader.FindUniform( "CoarseSize" ), coarseWidth, coarseHeight );
 
-	quad.Draw();
+		glUniform2i( screenShader.FindUniform( "OutSize" ), outW, outH );
+		glUniform2i( screenShader.FindUniform( "StageSize" ), static_cast< GLint >( dest.Width ), static_cast< GLint >( dest.Height ) );
+		glUniform2i( screenShader.FindUniform( "ProjectionSize" ), static_cast< GLint >( src.Width ), static_cast< GLint >( src.Height ) );
+		glUniform2i( screenShader.FindUniform( "StageHardware" ), static_cast< GLint >( dest.HardwareWidth ),
+		             static_cast< GLint >( dest.HardwareHeight ) );
+		glUniform2i( screenShader.FindUniform( "ProjectionHardware" ), static_cast< GLint >( src.HardwareWidth ),
+		             static_cast< GLint >( src.HardwareHeight ) );
+		screenShader.Set( "Linear", s.asked.linear ? 1 : 0 );
+		screenShader.Set( "Reflect", static_cast< float >( s.reflect[ 0 ] ), static_cast< float >( s.reflect[ 1 ] ),
+		                  static_cast< float >( s.reflect[ 2 ] ) );
+		screenShader.Set( "Open", static_cast< float >( s.asked.open ) );
+		screenShader.Set( "Front", static_cast< float >( s.frontGain ) );
+		screenShader.Set( "Wash", static_cast< float >( s.wash ) );
+		screenShader.Set( "Back", static_cast< float >( s.back ) );
+		screenShader.Set( "SpillGain", static_cast< float >( s.spillGain ) );
+		screenShader.Set( "InvApparent", static_cast< float >( s.invApparent ) );
+		screenShader.Set( "Radius", static_cast< float >( coarse ? s.gridRadius : s.radiusPx ) );
+		screenShader.Set( "DrawMesh", s.asked.drawMesh ? 1 : 0 );
+		glUniform2i( screenShader.FindUniform( "FreqHi" ), s.freqHi[ 0 ], s.freqHi[ 1 ] );
+		screenShader.Set( "FreqLo", static_cast< float >( s.freqLo[ 0 ] ), static_cast< float >( s.freqLo[ 1 ] ) );
+		screenShader.Set( "Freq", static_cast< float >( s.freq[ 0 ] ), static_cast< float >( s.freq[ 1 ] ) );
+		screenShader.Set( "OpenAxis", static_cast< float >( s.openAxis[ 0 ] ), static_cast< float >( s.openAxis[ 1 ] ) );
+		screenShader.Set( "Aperture", static_cast< float >( s.aperture ) );
+		screenShader.Set( "Fault", fault );
 
-	//Leave nothing bound: a texture left on unit 1 stays bound into the
-	//host's context.
+		if( coarse )
+		{
+			//The coarse light first, into its own texture -- bound to unit 2
+			//for the screen pass only after it is written.
+			glBindFramebuffer( GL_FRAMEBUFFER, coarseFramebuffer );
+			glViewport( 0, 0, coarseWidth, coarseHeight );
+			screenShader.Set( "Pass", 1 );
+			quad.Draw();
+			bindUnit( 2, coarseTexture );
+			screenShader.Set( "CoarseLight", 2 );
+			const GLint* vp = state.saved.viewport;
+			glViewport( vp[ 0 ], vp[ 1 ], vp[ 2 ], vp[ 3 ] );
+		}
+		glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
+		screenShader.Set( "Pass", 0 );
+		quad.Draw();
+	}
+
+	//The negative control: Src left bound on unit 1, into the host's context.
 	if( fault & kFaultLeaveBound )
+	{
+		glActiveTexture( GL_TEXTURE1 );
+		glBindTexture( GL_TEXTURE_2D, src.Handle );
 		glActiveTexture( GL_TEXTURE0 );
-	else
-		unbindTextureUnits( 2 );
-	glUseProgram( 0 );
+	}
 	return FF_SUCCESS;
+}
+
+//---------------------------------------------------------------------------
+bool Scrim::EnsureCoarse( int width, int height )
+{
+	if( coarseTexture != 0 && coarseWidth == width && coarseHeight == height )
+		return true;
+	if( width == coarseRefusedWidth && height == coarseRefusedHeight )
+		return false;
+	ReleaseCoarse();
+	//RGBA32F: the light is summed in float and must stay float. At 3840 x 2160
+	//(k 3) it is 1280 x 720, 14.7 MB; the biggest it gets is a quarter of the
+	//output's pixels at 16 bytes each (k 2).
+	glGenTextures( 1, &coarseTexture );
+	glBindTexture( GL_TEXTURE_2D, coarseTexture );
+	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+	glGenFramebuffers( 1, &coarseFramebuffer );
+	glBindFramebuffer( GL_FRAMEBUFFER, coarseFramebuffer );
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, coarseTexture, 0 );
+	const bool complete = glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+	++coarseAllocations;
+	if( !complete )
+	{
+		//The full grid still draws the right picture, at the unbounded cost.
+		diag::warn( "the spill's coarse light buffer is incomplete at " + std::to_string( width ) + "x" + std::to_string( height )
+		            + ": the full grid is used (logged once a size)" );
+		ReleaseCoarse();
+		coarseRefusedWidth  = width;
+		coarseRefusedHeight = height;
+		return false;
+	}
+	coarseWidth  = width;
+	coarseHeight = height;
+	return true;
+}
+
+void Scrim::ReleaseCoarse()
+{
+	if( coarseFramebuffer != 0 )
+		glDeleteFramebuffers( 1, &coarseFramebuffer );
+	if( coarseTexture != 0 )
+		glDeleteTextures( 1, &coarseTexture );
+	coarseFramebuffer = coarseTexture = 0;
+	coarseWidth = coarseHeight = 0;
 }
 
 //---------------------------------------------------------------------------
@@ -344,8 +427,11 @@ FFResult Scrim::DeInitGL()
 	if( frames > 0 )
 		diag::info( "DeInitGL after " + std::to_string( frames ) + " frames, last Opacity " + std::to_string( params[ PT_OPACITY ] )
 		            + " (instance #" + std::to_string( instance ) + ")" );
+	//Freeing the quad binds and unbinds its vertex array: the host's goes back.
+	ScopedGLState state;
 	screenShader.FreeGLResources();
 	quad.Release();
+	ReleaseCoarse();
 	return FF_SUCCESS;
 }
 

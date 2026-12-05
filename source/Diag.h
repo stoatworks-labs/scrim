@@ -26,7 +26,10 @@
 namespace scrim::diag
 {
 
-/// Open the log file and record the plugin build, once per process.
+/// Make the log folder, open the log file and record the plugin build, once
+/// per process. Called from the first InitGL, never from a constructor: a
+/// constructor must take microseconds and touch no disk. Lines logged before
+/// it are held in memory (at most 64) and written here.
 void init();
 
 void info( const std::string& message );
