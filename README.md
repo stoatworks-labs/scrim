@@ -39,15 +39,15 @@ the set behind, bigger, dimmer and out of focus, and lights it.
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/scrim/releases/tag/v0.1.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/scrim/releases/tag/v0.1.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`scrim-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/scrim/releases/download/v0.1.0/scrim-0.1.0-macos-universal.dmg) | 208 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`scrim-macos-universal.zip`](https://github.com/stoatworks-labs/scrim/releases/latest/download/scrim-macos-universal.zip) | 171 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`scrim-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/scrim/releases/download/v0.1.1/scrim-0.1.1-macos-universal.dmg) | 217 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`scrim-macos-universal.zip`](https://github.com/stoatworks-labs/scrim/releases/latest/download/scrim-macos-universal.zip) | 177 KB |
 
 </details>
 
@@ -56,8 +56,8 @@ the set behind, bigger, dimmer and out of focus, and lights it.
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`scrim-0.1.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/scrim/releases/download/v0.1.0/scrim-0.1.0-windows-x86_64-setup.exe) | 242 KB |
-| x64 · .zip archive | [`scrim-windows-x86_64.zip`](https://github.com/stoatworks-labs/scrim/releases/latest/download/scrim-windows-x86_64.zip) | 115 KB |
+| x64 · .exe installer | [`scrim-0.1.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/scrim/releases/download/v0.1.1/scrim-0.1.1-windows-x86_64-setup.exe) | 246 KB |
+| x64 · .zip archive | [`scrim-windows-x86_64.zip`](https://github.com/stoatworks-labs/scrim/releases/latest/download/scrim-windows-x86_64.zip) | 117 KB |
 
 </details>
 
